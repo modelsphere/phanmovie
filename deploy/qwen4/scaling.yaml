@@ -1,0 +1,15 @@
+# Optional overlay for the SGLang release named qwen4. Pair with jobslo.yaml.
+serviceMonitor:
+  enabled: true
+  podTargetLabels: [app]
+  interval: 15s
+  scrapeTimeout: 10s
+scaler:
+  enabled: true
+  metricProvider: Custom
+  serverAddress: http://decision-gen:80
+  customProvider: {serviceId: qwen4, path: /decisions}
+  minReplicas: 1
+  maxReplicas: 2
+  syncPeriodSeconds: 10
+  scaleDown: {behavior: None, stabilizationWindowSeconds: 300}

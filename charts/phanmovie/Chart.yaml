@@ -1,0 +1,6 @@
+apiVersion: v2
+name: phanmovie
+description: Phanmovie video generation with a router and paired server/executor pools
+type: application
+version: 0.1.0
+appVersion: "0.0.5"

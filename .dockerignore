@@ -1,0 +1,26 @@
+# Only the files copied by the Service and Executor Dockerfiles.
+**
+!app/
+!app/**/*.py
+!_assets_/
+!_assets_/__init__.py
+!_assets_/enhancement_guidance.md
+!_assets_/enhancement_guidance_en.md
+!deploy/
+!deploy/runtime-requirements.txt
+!phanmovie_router/
+!phanmovie_router/protocol/
+!phanmovie_router/protocol/*.py
+!phanmovie_service/
+!phanmovie_service/**/*.py
+!phanmovie_service/requirements.txt
+!phanmovie_service/entrypoint.sh
+!phanmovie_executor/
+!phanmovie_executor/**/*.py
+!phanmovie_executor/requirements.txt
+!phanmovie_executor/entrypoint.sh
+**/__pycache__/
+**/.env*
+**/*.env
+**/*.pem
+**/*.key

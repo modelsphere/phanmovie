@@ -1,0 +1,37 @@
+{{- if eq (dig "accessLog" "mode" "legacy" .Values.AsMap) "collect" }}
+{{- $selector := include "phanmovie.selector" (dict "root" . "component" "access-collector") }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "phanmovie.name" . }}-access-collector
+  labels: {{- $selector | nindent 4 }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {{- $selector | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- $selector | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: collector
+          image: {{ .Values.images.server | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          args: ["collect-access-log"]
+          env:
+            - {name: PHANMOVIE_OUTPUT_DIR, value: {{ .Values.sharedStorage.mountPath | quote }}}
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 256Mi}
+          volumeMounts:
+            - {name: output, mountPath: {{ .Values.sharedStorage.mountPath | quote }}}
+      volumes:
+        - name: output
+          persistentVolumeClaim:
+            claimName: {{ .Values.sharedStorage.existingClaim | default (printf "%s-output" (include "phanmovie.name" .)) | quote }}
+{{- end }}

@@ -1,0 +1,23 @@
+# A100 runtime. The CUDA wheels and the NATTEN extension must match.
+--extra-index-url https://download.pytorch.org/whl/cu128
+--find-links https://whl.natten.org
+torch==2.10.0+cu128
+torchvision==0.25.0+cu128
+torchaudio==2.10.0+cu128
+natten==0.21.6+torch2100cu128
+
+accelerate==1.16.0
+av==19.0.2
+colour-science==0.4.7
+einops==0.8.2
+numpy==2.5.5
+OpenImageIO==3.2.2.0
+pillow==13.0.0
+safetensors==0.8.0
+scipy==1.18.1
+tokenizers==0.22.2
+tqdm==4.70.1
+transformers==5.14.1
+
+# Includes the ffmpeg and ffprobe executables used to validate generated MP4s.
+portable-ffmpeg-full==0.5.0

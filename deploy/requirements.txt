@@ -1,0 +1,2 @@
+-r runtime-requirements.txt
+-r ../phanmovie_service/requirements.txt

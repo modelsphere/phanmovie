@@ -1,0 +1,56 @@
+# modelsphere/sglang 0.9.41. Override both image fields with a Qwen4-capable build.
+image:
+  repository: registry.example.org/sglang
+  tag: qwen4
+replicaCount: 1
+model:
+  name: Qwen4-35B-A3B
+  localPath: /data/models/Qwen4-35B-A3B
+  mountPath: /model
+  hostPathType: Directory
+  gpus: "2"
+  contextLength: "262144"
+modelCheck:
+  enabled: true
+  requiredGlobs: [config.json, model.safetensors.index.json, tiktoken.model, "model-*.safetensors"]
+strategy:
+  type: RollingUpdate
+  rollingUpdate: {maxSurge: 0, maxUnavailable: 1}
+extraArgs:
+  - --tp-size=2
+  - --ple-offload-embedding
+  - --mem-fraction-static=0.85
+  - --mamba-radix-cache-strategy=extra_buffer
+  - --chunked-prefill-size=8192
+  - --cuda-graph-backend-prefill=disabled
+  - --cuda-graph-max-bs-decode=32
+  - --enable-cache-report
+  - --stream-response-default-include-usage
+  - --reasoning-parser=qwen4
+  - --tool-call-parser=qwen4
+env:
+  - {name: NCCL_DEBUG, value: WARN}
+  - {name: SGLANG_FORCE_SHUTDOWN, value: "1"}
+lifecycle: {forceShutdown: false}
+resources:
+  requests: {memory: 128Gi, ephemeral-storage: 16Gi}
+  limits: {ephemeral-storage: 16Gi}
+shm: {enabled: true, sizeLimit: 16Gi}
+volumes:
+  - name: dot-cache
+    emptyDir: {sizeLimit: 12Gi}
+volumeMounts:
+  - {name: dot-cache, mountPath: /root/.cache}
+service: {type: ClusterIP, port: 8050}
+# Keep the base release independent of platform CRDs.
+scaler: {enabled: false}
+sloRequirement: {enabled: false}
+cart: {enabled: false}
+modelRoute: {enabled: false}
+serviceMonitor: {enabled: false}
+hangWatcher: {enabled: false}
+startupProbe:
+  httpGet: {path: /v1/models, port: http}
+  periodSeconds: 15
+  timeoutSeconds: 10
+  failureThreshold: 80

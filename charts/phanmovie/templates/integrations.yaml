@@ -1,0 +1,39 @@
+{{- if .Values.serviceMonitor.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "phanmovie.name" . }}
+  {{- with .Values.serviceMonitor.labels }}
+  labels: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+      phanmovie.io/service: api
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: {{ .Values.serviceMonitor.interval }}
+      {{- with .Values.serviceMonitor.scrapeTimeout }}
+      scrapeTimeout: {{ . | quote }}
+      {{- end }}
+{{- end }}
+{{- if (.Values.modelRoute).enabled }}
+---
+apiVersion: {{ .Values.modelRoute.apiGroup }}/v1alpha1
+kind: ModelRoute
+metadata:
+  name: {{ .Values.modelRoute.route | quote }}
+spec:
+  modelType: video
+  discovery:
+    service: {{ .Release.Namespace }}/{{ include "phanmovie.name" . }}-router
+    port: {{ .Values.router.service.port }}
+  nginx:
+    route: {{ .Values.modelRoute.route | quote }}
+    service: {{ required "modelRoute.openrestyService must identify the gateway (namespace/name)" .Values.modelRoute.openrestyService | quote }}
+    outputConfigMap: {{ required "modelRoute.outputConfigMap must identify the gateway ConfigMap (namespace/name)" .Values.modelRoute.outputConfigMap | quote }}
+    peers: [{use: backend-svc}]
+    values: {{- toYaml .Values.modelRoute.values | nindent 6 }}
+{{- end }}

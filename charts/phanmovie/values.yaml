@@ -1,0 +1,107 @@
+images:
+  router: phanmovie-router:local
+  server: phanmovie-service:local
+  executor: phanmovie-executor:local
+imagePullPolicy: IfNotPresent
+imagePullSecrets: []
+
+runtime:
+  # Existing Secret in the release namespace. Empty selects <release>-runtime.
+  # Required keys: PHANMOVIE_DATABASE_URL and PHANMOVIE_INTERNAL_TOKEN.
+  existingSecret: ""
+  referenceWorkflow: dfr_msr
+  retentionHours: 24
+  drainSeconds: 30
+  # Additional Kubernetes EnvVar entries, applied identically to server and executor.
+  # Use valueFrom.secretKeyRef for credentials such as PHANMOVIE_ENHANCER_API_KEY.
+  extraEnv: []
+
+accessLog:
+  # Use shard during migration, then collect after all legacy writers exit.
+  mode: legacy
+
+sharedStorage:
+  # Empty creates one retained ReadWriteMany PVC for all pools.
+  existingClaim: ""
+  storageClass: ""
+  size: 500Gi
+  mountPath: /data/phanmovie
+
+models:
+  # An existing model PVC takes precedence over the GPU nodes' model directory.
+  existingClaim: ""
+  hostPath: /data/models
+  mountPath: /mnt/models
+  # Both paths are relative to mountPath.
+  root: LTX-2.5
+  msrLora: LTX-2.5-Multiple-Subject-Reference/LTX-2.5-Licon-MSR-V2.safetensors
+
+# Each enabled pool has its own Service and Deployment, even at zero replicas.
+# Each replica uses two GPUs and loads models when work arrives.
+pools:
+  ti2vid_two_stages: {enabled: true, replicaCount: 1}
+  msr_two_stages: {enabled: true, replicaCount: 1}
+  dfr_high_quality: {enabled: true, replicaCount: 1}
+  dfr_msr: {enabled: true, replicaCount: 1}
+
+router:
+  replicas: 1
+  priorityClassName: ""
+  service:
+    type: ClusterIP
+    port: 8080
+    nodePort: null
+    annotations: {}
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {memory: 512Mi}
+  nodeSelector: {}
+  tolerations: []
+
+server:
+  # Map of PHANMOVIE_ENHANCER_* names to Kubernetes value/valueFrom entries.
+  # A matching runtime.extraEnv entry is replaced and scoped to Server.
+  enhancerEnv: {}
+  config:
+    # External origin and mount path used in video download URLs.
+    publicBaseUrl: ""
+  resources:
+    requests: {cpu: "1", memory: 2Gi}
+    limits: {memory: 8Gi}
+
+executor:
+  # These scheduling options apply to the paired Pod.
+  schedulerName: ""
+  priorityClassName: ""
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  runtimeClassName: ""
+  shmSize: 16Gi
+  resources:
+    requests: {cpu: "8", memory: 64Gi}
+    limits: {nvidia.com/gpu: 2}
+
+# Optional integrations for clusters with these CRDs installed.
+serviceMonitor:
+  enabled: false
+  labels: {}
+  interval: 30s
+  scrapeTimeout: ""
+
+# Enable scaling on each pool with pools.<workflow>.autoscaling.enabled.
+# Set the selected provider's base URL in your deployment values.
+autoscaling:
+  provider: Prometheus
+  prometheusURL: ""
+  decisionURL: ""
+
+modelRoute:
+  enabled: false
+  apiGroup: routing.modelsphere.dev
+  route: phanmovie
+  openrestyService: ""
+  outputConfigMap: ""
+  values:
+    max_body_size: 32m
+    proxy_timeout: 3600s
