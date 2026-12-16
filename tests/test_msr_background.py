@@ -11,7 +11,7 @@ from phanmovie_service.preprocess_msr import MsrReferences, _parse_auto_backgrou
 class BackgroundProtocolTests(TestCase):
     def body(self, **extra):
         return dict(model='phan-m1', content=[{'type': 'text', 'text': 'Image1 moves'},
-                    {'type': 'image_url', 'image_url': 'https://host/1.png'}], **extra)
+                    {'type': 'image_url', 'image_url': 'aW1hZ2U='}], **extra)
 
     def test_three_auto_states_and_explicit_skip(self):
         for extra in ({}, {'background_image': None}, {'background_image': ''}, {'background_image': '  '}):
@@ -24,29 +24,29 @@ class BackgroundProtocolTests(TestCase):
 
     def test_explicit_background_content_or_top_level_is_respected(self):
         body = self.body()
-        body['content'].append({'type': 'image_url', 'role': 'background_image', 'image_url': 'https://host/bg.png'})
+        body['content'].append({'type': 'image_url', 'role': 'background_image', 'image_url': 'data:image/png;base64,Ymc='})
         _, params, _, _ = parse_request(body, Settings())
         self.assertFalse(params['auto_classify_background'])
-        self.assertEqual(params['background_image'], 'https://host/bg.png')
+        self.assertEqual(params['background_image'], 'data:image/png;base64,Ymc=')
         with self.assertRaises(ValueError):
             parse_request({**body, 'background_image': 'skipped'}, Settings())
         with self.assertRaises(ValueError):
-            parse_request({**body, 'background_image': 'https://host/other.png'}, Settings())
-        _, params, _, _ = parse_request(self.body(background_image='https://host/bg.png'), Settings())
+            parse_request({**body, 'background_image': 'b3RoZXI='}, Settings())
+        _, params, _, _ = parse_request(self.body(background_image='data:image/png;base64,Ymc='), Settings())
         self.assertFalse(params['auto_classify_background'])
-        self.assertEqual(params['background_image'], 'https://host/bg.png')
+        self.assertEqual(params['background_image'], 'data:image/png;base64,Ymc=')
         with self.assertRaises(ValueError):
             parse_request(self.body(background_image=[]), Settings())
 
     def test_top_level_background_cannot_bypass_first_frame_exclusion(self):
-        body = self.body(background_image='https://host/bg.png')
+        body = self.body(background_image='data:image/png;base64,Ymc=')
         body['content'][1]['role'] = 'first_frame'
         with self.assertRaises(ValueError):
             parse_request(body, Settings())
 
     def test_fifth_candidate_survives_until_detection(self):
         body = self.body()
-        body['content'] += [{'type': 'image_url', 'image_url': f'https://host/{i}.png'} for i in range(2, 6)]
+        body['content'] += [{'type': 'image_url', 'image_url': 'aW1hZ2U='} for _ in range(4)]
         _, params, _, warnings = parse_request(body, Settings())
         self.assertEqual(len(params['reference_images']), 5)
         self.assertFalse(warnings)

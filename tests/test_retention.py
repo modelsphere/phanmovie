@@ -139,11 +139,12 @@ class RetentionTests(TestCase):
         self.assertFalse(Path(job.work_dir).is_symlink())
 
     def test_pre_upgrade_job_recovers_original_input_and_committed_rewrite(self):
-        self.store = JobStore(output_root=str(self.root), archive_requests=True)
         job = self.job(25)
         original = b'original encoded frame'
         (Path(job.work_dir) / 'input.json').write_text(json.dumps({
             'prompt': 'normalized prompt', 'image': base64.b64encode(original).decode(),
+            'last_image': 'https://example.invalid/image.jpg?signature=private-value',
+            'reference_images': ['invalid-base64', 'HTTP://example.invalid/ref.png'],
         }))
         frame = Path(job.work_dir) / 'first_frame.png'
         frame.write_bytes(b'normalized png')
@@ -157,7 +158,9 @@ class RetentionTests(TestCase):
         record = json.loads((archive / 'request.json').read_text())
         self.assertTrue(record['recovered_from_job'])
         self.assertEqual((archive / record['images'][0]['file']).read_bytes(), original)
-        self.assertEqual((archive / record['prepared_images'][0]['file']).read_bytes(), b'normalized png')
+        self.assertEqual(record['images'], [{'role': 'first_frame', 'file': 'image-1.img'}])
+        self.assertEqual({p.name for p in archive.iterdir()}, {'request.json', 'rewrite.json', 'image-1.img'})
+        self.assertNotIn('private-value', (archive / 'request.json').read_text())
         self.assertEqual(json.loads((archive / 'rewrite.json').read_text())['enhanced_prompt'], 'rewritten')
 
     def test_archive_cleanup_leaves_unrecognized_names_and_symlinks(self):

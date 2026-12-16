@@ -31,13 +31,21 @@ def last_frame(size=(320, 640)):
     return first_frame(size, role='last_frame')
 
 
+def reference_png(index=1):
+    """Use distinct inlined images so reference remapping can be checked by content."""
+    return first_frame((index + 4, 4), raw=True, role='reference_image')['image_url']['url']
+
+
+def png_bytes(index):
+    return base64.b64decode(reference_png(index))
+
+
 class V3Tests(TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.env = mock.patch.dict(os.environ, {
             'PHANMOVIE_ENV_FILE': '/nonexistent', 'PHANMOVIE_API_TOKEN': 'test',
             'PHANMOVIE_OUTPUT_DIR': self.tmp.name,
-            'PHANMOVIE_ARCHIVE_REQUESTS': 'true',
             'PHANMOVIE_REFERENCE_WORKFLOW': 'msr_two_stages',
             'PHANMOVIE_STYLE_LORA_MAP': '{"custom":"/models/custom.safetensors"}',
         }, clear=True)
@@ -57,15 +65,6 @@ class V3Tests(TestCase):
         self.enhance = mock.patch('phanmovie_service.preprocess.run_for_job',
                                   side_effect=lambda workflow, prompt, *a, **kw: (prompt, {}))
         self.enhance_mock = self.enhance.start()
-        # These MSR layout tests use fixture URLs. Stage distinct local files
-        # just as a real download does, so slot remapping remains observable.
-        def download_fixture(url, directory):
-            path = Path(directory) / url.rsplit('/', 1)[1]
-            Image.new('RGB', (4, 4)).save(path, format='PNG')
-            return str(path)
-        remote_images = mock.patch('phanmovie_service.api.v3.materialise_input', side_effect=download_fixture)
-        remote_images.start()
-        self.addCleanup(remote_images.stop)
 
     def tearDown(self):
         self.enhance.stop()
@@ -159,8 +158,8 @@ class V3Tests(TestCase):
         self.assertTrue(self.submitted.wait(2))
         self.assertNotIn('prompt_preprocess', self.client.get(BASE + '/' + legacy, headers=trace).json['metadata'])
 
-    def test_default_processes_media_without_creating_a_long_term_copy(self):
-        os.environ.pop('PHANMOVIE_ARCHIVE_REQUESTS')
+    def test_disabled_archive_processes_media_without_creating_a_long_term_copy(self):
+        os.environ['PHANMOVIE_ARCHIVE_REQUESTS'] = 'false'
         reset_settings_cache()
         self.app = create_app(start_workers=False)
         def submit(job):
@@ -181,7 +180,7 @@ class V3Tests(TestCase):
         self.assertFalse(Path(job.work_dir).exists())
         self.assertFalse(archive_dir(job).exists())
 
-    def test_original_frames_and_raw_text_outlive_task_and_video(self):
+    def test_original_frames_and_raw_text_outlive_task_and_video_by_default(self):
         self.enhance_mock.side_effect = lambda *a, **kw: ('rewritten prompt', {})
         blob = BytesIO()
         Image.new('RGB', (160, 90)).save(blob, format='JPEG')
@@ -267,7 +266,7 @@ class V3Tests(TestCase):
         response = self.post(self.body(content=[
             {'type': 'text', 'text': '@图片1 speaks with @音频1'},
             {'type': 'image_url', 'role': 'reference_image', 'image_url': png},
-            {'type': 'audio_url', 'role': 'reference_audio', 'audio_url': 'https://example.com/voice.wav'},
+            {'type': 'audio_url', 'role': 'reference_audio', 'audio_url': {'url': 'data:audio/wav;base64,dm9pY2U='}},
         ], use_lora='custom'))
         self.assertEqual(response.status_code, 200, response.json)
         self.assertEqual(response.json['workflow_type'], 'MSR_V1')
@@ -276,7 +275,7 @@ class V3Tests(TestCase):
         self.assertEqual(job.workflow_name, 'msr_two_stages')
         self.assertEqual(job.parameters['prompt'], 'Image1 speaks with Audio1')
         self.assertTrue(Path(job.parameters['reference_images'][0]).is_file())
-        self.assertEqual(job.parameters['audio_ref1'], 'https://example.com/voice.wav')
+        self.assertEqual(Path(job.parameters['audio_ref1']).read_bytes(), b'voice')
         self.assertEqual(job.parameters['style_lora_key'], 'custom')
         self.assertEqual(job.request_metadata['v3']['workflow_type'], 'MSR_V1')
 
@@ -293,14 +292,14 @@ class V3Tests(TestCase):
             return text, {'reference_layout': layout}
         self.enhance_mock.side_effect = rewrite
         response = self.post(self.body(content=[{'type': 'text', 'text': 'Image2 walks in Image1'},
-            {'type': 'image_url', 'image_url': 'https://host/garden.png'},
-            {'type': 'image_url', 'image_url': 'https://host/woman.png'}],
+            {'type': 'image_url', 'image_url': reference_png(1)},
+            {'type': 'image_url', 'image_url': reference_png(2)}],
             parameters={'preprocess_prompt': False}))
         self.assertEqual(response.status_code, 200, response.json)
         self.assertTrue(self.submitted.wait(2))
         job = self.captured[-1]
-        self.assertEqual([Path(p).name for p in job.parameters['reference_images']], ['woman.png'])
-        self.assertEqual(Path(job.parameters['background_image']).name, 'garden.png')
+        self.assertEqual([Path(p).read_bytes() for p in job.parameters['reference_images']], [png_bytes(2)])
+        self.assertEqual(Path(job.parameters['background_image']).read_bytes(), png_bytes(1))
         self.assertFalse(job.parameters['auto_classify_background'])
         self.assertIn('Image1 walks through Image2.', job.parameters['prompt'])
         self.assertEqual(job.request_metadata['prompt_preprocess']['reference_layout']['input_to_slot'], {'2': 1, '1': 2})
@@ -309,7 +308,7 @@ class V3Tests(TestCase):
     def test_background_skipped_with_enhancement_disabled_never_calls_enhancer(self):
         response = self.post(self.body(background_image='skipped', content=[
             {'type': 'text', 'text': 'a cat'},
-            {'type': 'image_url', 'image_url': 'https://host/cat.png'},
+            {'type': 'image_url', 'image_url': reference_png()},
         ], parameters={'preprocess_prompt': False}))
         self.assertEqual(response.status_code, 200, response.json)
         self.assertTrue(self.submitted.wait(2))
@@ -319,16 +318,17 @@ class V3Tests(TestCase):
     def test_joint_classification_failure_preserves_original_prompt_order_and_audio(self):
         from phanmovie_service.preprocess import PreprocessError
         self.enhance_mock.side_effect = PreprocessError('all models failed')
-        images = [f'https://host/{i}.png' for i in range(1, 6)]
+        images = [reference_png(i) for i in range(1, 6)]
         response = self.post(self.body(content=[{'type': 'text', 'text': 'Image1 speaks with Audio1'}] + [
-            {'type': 'image_url', 'image_url': url} for url in images
-        ] + [{'type': 'audio_url', 'audio_url': 'https://host/voice.mp3'}]))
+            {'type': 'image_url', 'image_url': image} for image in images
+        ] + [{'type': 'audio_url', 'audio_url': 'dm9pY2U='}]))
         self.assertEqual(response.status_code, 200, response.json)
         self.assertTrue(self.submitted.wait(2))
         job = self.captured[-1]
-        self.assertEqual([Path(p).name for p in job.parameters['reference_images']], ['1.png', '2.png', '3.png', '4.png'])
+        self.assertEqual([Path(p).read_bytes() for p in job.parameters['reference_images']],
+                         [png_bytes(i) for i in range(1, 5)])
         self.assertEqual(job.parameters['prompt'], 'Image1 speaks with Audio1')
-        self.assertEqual(job.parameters['audio_ref1'], 'https://host/voice.mp3')
+        self.assertEqual(Path(job.parameters['audio_ref1']).read_bytes(), b'voice')
         self.assertIsNone(job.parameters['background_image'])
         info = job.request_metadata['prompt_preprocess']
         self.assertTrue(info['enhancement_fallback'])
@@ -339,8 +339,9 @@ class V3Tests(TestCase):
         self.assertIsNone(rewrite['enhanced_prompt'])
         self.assertEqual(rewrite['effective_prompt'], job.parameters['prompt'])
         record = json.loads((archive / 'request.json').read_text())
-        self.assertEqual([image['url'] for image in record['images']], images)
-        self.assertTrue(all((archive / image['file']).is_file() for image in record['images']))
+        self.assertTrue(all(set(image) == {'role', 'file'} for image in record['images']))
+        self.assertEqual([(archive / image['file']).read_bytes() for image in record['images']],
+                         [base64.b64decode(image) for image in images])
         self.assertEqual(info['discarded_input_indices'], [5])
 
     def test_automatic_background_preserves_audio_on_two_subjects(self):
@@ -354,15 +355,16 @@ class V3Tests(TestCase):
             return text, {'reference_layout': layout}
         self.enhance_mock.side_effect = rewrite
         response = self.post(self.body(content=[{'type': 'text', 'text': 'talk'}] + [
-            {'type': 'image_url', 'image_url': f'https://host/{i}.png'} for i in range(1, 4)
-        ] + [{'type': 'audio_url', 'audio_url': f'https://host/{i}.mp3'} for i in range(1, 3)]))
+            {'type': 'image_url', 'image_url': reference_png(i)} for i in range(1, 4)
+        ] + [{'type': 'audio_url', 'audio_url': base64.b64encode(str(i).encode()).decode()} for i in range(1, 3)]))
         self.assertEqual(response.status_code, 200, response.json)
         self.assertTrue(self.submitted.wait(2))
         job = self.captured[-1]
-        self.assertEqual([Path(p).name for p in job.parameters['reference_images']], ['1.png', '2.png'])
-        self.assertEqual(Path(job.parameters['background_image']).name, '3.png')
-        self.assertEqual(job.parameters['audio_ref1'], 'https://host/1.mp3')
-        self.assertEqual(job.parameters['audio_ref2'], 'https://host/2.mp3')
+        self.assertEqual([Path(p).read_bytes() for p in job.parameters['reference_images']],
+                         [png_bytes(1), png_bytes(2)])
+        self.assertEqual(Path(job.parameters['background_image']).read_bytes(), png_bytes(3))
+        self.assertEqual(Path(job.parameters['audio_ref1']).read_bytes(), b'1')
+        self.assertEqual(Path(job.parameters['audio_ref2']).read_bytes(), b'2')
 
     def test_explicit_console_text_workflows(self):
         for workflow in ('ti2vid_two_stages', 'dfr_high_quality'):
@@ -425,9 +427,9 @@ class V3Tests(TestCase):
             self.body(content=[text], ratio='adaptive'),
         ]
         for extra in [
-            {'type': 'image_url', 'role': 'reference_image', 'image_url': 'https://example.com/ref.png'},
-            {'type': 'image_url', 'role': 'background_image', 'image_url': 'https://example.com/bg.png'},
-            {'type': 'audio_url', 'role': 'reference_audio', 'audio_url': 'https://example.com/a.wav'},
+            {'type': 'image_url', 'role': 'reference_image', 'image_url': reference_png()},
+            {'type': 'image_url', 'role': 'background_image', 'image_url': reference_png()},
+            {'type': 'audio_url', 'role': 'reference_audio', 'audio_url': 'dm9pY2U='},
         ]:
             invalid.append(self.body(content=[text, frame, extra]))
         invalid += [
@@ -436,7 +438,7 @@ class V3Tests(TestCase):
             self.body(content=[text, frame, last_frame()], workflow='dfr_high_quality'),
             self.body(content=[text, frame, last_frame()], ratio='16:9'),
             self.body(content=[text, frame, last_frame(), {
-                'type': 'audio_url', 'role': 'reference_audio', 'audio_url': 'https://example.com/a.wav'}]),
+                'type': 'audio_url', 'role': 'reference_audio', 'audio_url': 'dm9pY2U='}]),
         ]
         for body in invalid:
             with self.subTest(body=body):
@@ -499,57 +501,35 @@ class V3Tests(TestCase):
         self.assertEqual(self.enhance_mock.call_args.kwargs['image'], job.parameters['image'])
         self.assertTrue(Path(job.parameters['image']).is_file())
 
-    def test_first_frame_downloads_url_once_and_failures_are_polled(self):
-        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-        import time
-        image = BytesIO()
-        Image.new('RGB', (640, 360)).save(image, format='PNG')
-        blob, calls = image.getvalue(), []
-
-        class Handler(BaseHTTPRequestHandler):
-            def log_message(self, *_args):
-                pass
-
-            def do_GET(self):
-                calls.append(self.path)
-                self.send_response(200 if self.path == '/frame.png' else 404)
-                self.end_headers()
-                if self.path == '/frame.png':
-                    self.wfile.write(blob)
-
-        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            url = f'http://127.0.0.1:{server.server_port}'
-            response = self.post(self.body(content=[{'type': 'text', 'text': 'a cat'},
-                {'type': 'image_url', 'role': 'first_frame', 'image_url': {'url': url + '/frame.png'}}]))
-            self.assertEqual(response.status_code, 200, response.json)
-            self.assertTrue(self.submitted.wait(2))
-            self.assertEqual(calls, ['/frame.png'])
-            archive = archive_dir(self.captured[-1])
-            original = json.loads((archive / 'request.json').read_text())['images'][0]
-            self.assertEqual((archive / original['file']).read_bytes(), blob)
-            self.assertTrue(Path(self.captured[-1].parameters['image']).is_file())
-            self.submitted.clear()
-            for value in (url + '/missing.png', 'invalid-base64'):
-                response = self.post(self.body(content=[{'type': 'text', 'text': 'a cat'},
-                    {'type': 'image_url', 'role': 'first_frame', 'image_url': {'url': value}}]))
-                self.assertEqual(response.status_code, 200)
-                for _ in range(200):
-                    result = self.client.get(BASE + '/' + response.json['id'], headers=self.headers).json
-                    if result['status'] == 'failed':
-                        break
-                    time.sleep(0.01)
-                self.assertEqual(result['status'], 'failed')
-                self.assertEqual(result['error']['code'], 'server_error')
-                self.assertIsInstance(result['error']['message'], str)
-                self.assertTrue(result['error']['message'])
-                self.assertFalse(self.submitted.is_set())
-        finally:
-            server.shutdown()
-            server.server_close()
-            thread.join()
+    def test_media_urls_rejected_before_creation_and_archiving(self):
+        text = {'type': 'text', 'text': 'hello'}
+        url = '  HtTpS://example.invalid/input?signature=private-value  '
+        ref = {'type': 'image_url', 'image_url': reference_png()}
+        cases = [
+            self.body(content=[text, {'type': 'image_url', 'image_url': url}]),
+            self.body(content=[text, ref], background_image=url),
+            self.body(content=[text, ref, {'type': 'audio_url', 'audio_url': url}]),
+            self.body(content=[text, ref, {'type': 'audio_url', 'audio_url': {'url': url}}]),
+            # Even references beyond the backend limit must pass validation.
+            self.body(content=[text] + [ref] * 5 + [{'type': 'image_url', 'image_url': url}]),
+        ]
+        for role in ('first_frame', 'last_frame', 'reference_image', 'background_image'):
+            prefix = [text, first_frame()] if role == 'last_frame' else [text]
+            cases.append(self.body(content=prefix + [
+                {'type': 'image_url', 'role': role, 'image_url': {'url': url}}]))
+        for value in ('http://example.invalid/frame.jpg', 'file:///tmp/frame.png',
+                      'data:image/png;base64,https://example.invalid/a', 'invalid-base64', 'data:image/png;base64,'):
+            cases.append(self.body(content=[text, {'type': 'image_url', 'image_url': value}]))
+        with mock.patch.object(self.app.extensions['job_store'], 'create') as create:
+            for i, body in enumerate(cases):
+                with self.subTest(case=i):
+                    response = self.post(body)
+                    self.assertEqual(response.status_code, 400, response.json)
+                    self.assertIn('Base64', response.json['error'])
+                    self.assertNotIn('private-value', response.get_data(as_text=True))
+            create.assert_not_called()
+        self.assertFalse((Path(self.tmp.name) / '_request_archive').exists())
+        self.assertFalse(self.submitted.is_set())
 
     def test_first_frame_exif_orientation_and_adaptive_grid(self):
         from phanmovie_service.api.v3 import adaptive_dimensions
@@ -578,7 +558,7 @@ class V3Tests(TestCase):
         self.app.extensions['settings'] = replace(get_settings(), reference_workflow='dfr_msr')
         response = self.post(self.body(workflow='msr_two_stages', content=[
             {'type': 'text', 'text': 'a cat'},
-            {'type': 'image_url', 'image_url': 'https://example.com/cat.png'},
+            {'type': 'image_url', 'image_url': reference_png()},
         ], parameters={'preprocess_prompt': False}))
         self.assertEqual(response.status_code, 200, response.json)
         self.assertTrue(self.submitted.wait(2))
@@ -589,7 +569,7 @@ class V3Tests(TestCase):
         for workflow in ('ti2vid_two_stages', 'dfr_high_quality'):
             invalid.append(self.body(workflow=workflow, content=[
                 {'type': 'text', 'text': 'a cat'},
-                {'type': 'image_url', 'image_url': 'https://example.com/cat.png'},
+                {'type': 'image_url', 'image_url': reference_png()},
             ]))
         for body in invalid:
             with self.subTest(body=body):
@@ -608,7 +588,7 @@ class V3Tests(TestCase):
                 self.submitted.clear()
                 content = [{'type': 'text', 'text': 'a cat'}]
                 if workflow == 'msr_two_stages':
-                    content.append({'type': 'image_url', 'image_url': 'https://example.com/cat.png'})
+                    content.append({'type': 'image_url', 'image_url': reference_png()})
                 response = self.post(self.body(workflow=workflow, content=content,
                                                parameters={'preprocess_prompt': False}))
                 self.assertEqual(response.status_code, 200, response.json)
@@ -637,7 +617,7 @@ class V3Tests(TestCase):
         with mock.patch('phanmovie_service.api.v3._stage_asset', side_effect=staging):
             response = self.post(self.body(content=[
                 {'type': 'text', 'text': 'hello'},
-                {'type': 'image_url', 'image_url': 'notbase64'},
+                {'type': 'image_url', 'image_url': reference_png()},
             ]))
             self.assertEqual(response.status_code, 200)
             self.assertTrue(entered.wait(2))
@@ -757,8 +737,8 @@ class V3Tests(TestCase):
     def test_caps_and_v2_report_actual_capability(self):
         from phanmovie_service.api.v3 import parse_request
         content = [{'type': 'text', 'text': 'hello'}] + [
-            {'type': 'image_url', 'image_url': 'https://example.com/p.png'} for _ in range(9)
-        ] + [{'type': 'audio_url', 'audio_url': 'https://example.com/a.wav'} for _ in range(3)]
+            {'type': 'image_url', 'image_url': reference_png()} for _ in range(9)
+        ] + [{'type': 'audio_url', 'audio_url': 'dm9pY2U='} for _ in range(3)]
         name, params, meta, warnings = parse_request(self.body(content=content, msr_version='v2'), get_settings())
         self.assertEqual(name, 'msr_two_stages')
         self.assertEqual(len(params['reference_images']), 5)

@@ -13,6 +13,7 @@ from .protocol import (
     REFERENCE_WORKFLOWS,
     TASKS,
     WORKFLOWS,
+    media_payload,
     v3_workflow,
 )
 from .protocol.env import load_env
@@ -109,6 +110,16 @@ def create_app(mapping=None, *, client=None, settings=None):
             # Malformed requests still get the public API's usual validation envelope.
             data = request.get_json(silent=True)
             if isinstance(data, dict):
+                try:
+                    media_payload(data.get("background_image"), "background_image")
+                    content = data.get("content")
+                    if isinstance(content, list):
+                        for block in content:
+                            if isinstance(block, dict) and block.get("type") in ("image_url", "audio_url"):
+                                field = block["type"]
+                                media_payload(block.get(field), field)
+                except ValueError as exc:
+                    return failure(route, 400, str(exc))
                 try:
                     workflow = v3_workflow(data, settings)
                 except ValueError:

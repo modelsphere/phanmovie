@@ -15,9 +15,8 @@ from psycopg import Error as DatabaseError
 from phanmovie_service.api.v3 import _process
 from phanmovie_service.job_preprocess import preprocess_then_submit
 from app.cluster.attempts import LocalJobs
-from app.cluster.request_archive import archive_download
 from app.jobs import Job
-from app.media import materialise_input
+from app.media import local_media_path
 
 
 class Prepared:
@@ -25,7 +24,7 @@ class Prepared:
         return job.id
 
 
-def freeze_inputs(job, *, archive_requests=False):
+def freeze_inputs(job):
     # MSR upstream selects a fresh random seed on each invocation. Other CLIs
     # supply their own deterministic defaults; leave an omitted flag omitted.
     params = job.parameters
@@ -36,10 +35,8 @@ def freeze_inputs(job, *, archive_requests=False):
         params["seed"] = secrets.randbelow(2**31 - 1)
     directory = Path(job.work_dir)
 
-    def snapshot(source, *, image=False):
-        path = Path(materialise_input(source, job.work_dir))
-        if archive_requests and image and source.startswith(("http://", "https://")):
-            archive_download(job, source, path)
+    def snapshot(source):
+        path = Path(local_media_path(source))
         if path.parent == directory:
             return str(path)
         target = directory / (uuid4().hex + path.suffix)
@@ -48,9 +45,9 @@ def freeze_inputs(job, *, archive_requests=False):
 
     for key in ("image", "last_image", "background_image", "audio_ref1", "audio_ref2"):
         if params.get(key):
-            params[key] = snapshot(params[key], image=key in ("image", "last_image", "background_image"))
+            params[key] = snapshot(params[key])
     if params.get("reference_images"):
-        params["reference_images"] = [snapshot(p, image=True) for p in params["reference_images"]]
+        params["reference_images"] = [snapshot(p) for p in params["reference_images"]]
 
 
 def prepare(store, row, settings, registry):
@@ -108,7 +105,7 @@ def prepare(store, row, settings, registry):
             else:
                 job.parameters = params
             if job.status != "failed":
-                freeze_inputs(job, archive_requests=settings.archive_requests)
+                freeze_inputs(job)
         except Exception as exc:
             draft.mark_failed(job.id, str(exc))
         phase = "done" if job.status == "failed" else "ready"

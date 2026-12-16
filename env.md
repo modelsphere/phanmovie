@@ -43,7 +43,7 @@ python -m scripts.check_models --workflow dfr_high_quality --temporal
 | `PHANMOVIE_OUTPUT_DIR` | 工作文件与视频目录，默认为 `outputs`。分布式部署应使用相同的绝对路径和共享读写存储 |
 | `PHANMOVIE_RETENTION_HOURS` | 默认 24，从任务创建时起计时，处理中的任务受保护 |
 | `PHANMOVIE_REAPER_INTERVAL_S` | 默认 300 秒，控制过期任务检查间隔。集群每小时检查孤立目录和上传文件，每天清理过期归档 |
-| `PHANMOVIE_ARCHIVE_REQUESTS` | 默认 false。设为 true 后额外保存请求文本、图片或 URL、改写结果，按 UTC 日期保留约 30 天。请为同一池的各服务使用相同设置。关闭后已有归档继续按期限清理 |
+| `PHANMOVIE_ARCHIVE_REQUESTS` | 默认 true。在输出目录的 `_request_archive` 下保存提示词、改写结果、由 Base64 解码得到的原图文件。归档保留当日及此前 30 个完整 UTC 日。设置 false 可停止新增归档，已有归档仍按期清理。共享数据库和输出目录的服务应使用相同设置 |
 
 集群清理进程单独建立数据库连接，完成后关闭，不占用业务连接池名额。其他副本通过已有连接池检查清理时间。多个副本同时竞争执行权时，可能短暂建立额外连接。详见[数据库升级、清理和超时](charts/phanmovie/README.md#数据库升级与清理)。
 

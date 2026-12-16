@@ -47,7 +47,9 @@ python scripts/smoke_qwen4.py --base-url http://127.0.0.1:8050 --model Qwen4-35B
 helm template movie charts/phanmovie -n video -f video.local.yaml -f deploy/qwen4/client.yaml
 ```
 
-该文件把 `http://qwen4:8050/v1` 和模型名传给各池的 Service，Executor 不接收这些变量。它优先使用 Qwen4。若已配置其他增强端点，设置 `PHANMOVIE_ENHANCER_EXTERNAL_FIRST` 为字符串 `"true"` 可让 Qwen4 作为后备。所有增强器均失败时，服务沿用原提示词。使用需鉴权的端点时参照[配置说明](../../env.md)，将密钥放入 Secret，并通过 `valueFrom.secretKeyRef` 引用。
+该文件把 `http://qwen4:8050/v1` 和模型名传给各池的 Service，Executor 不接收这些变量。默认优先使用 Qwen4。若已配置其他增强端点，设置 `PHANMOVIE_ENHANCER_EXTERNAL_FIRST` 为字符串 `"true"` 可让 Qwen4 作为后备。所有增强器均失败时，服务沿用原提示词。
+
+Qwen4 直连请求和外部增强请求的读取超时均为 60 秒，分别由 `PHANMOVIE_ENHANCER_PRIMARY_TIMEOUT_S` 和 `PHANMOVIE_ENHANCER_TIMEOUT_S` 控制。切换到后备端点时，读取超时单独计算。使用需鉴权的端点时参照[配置说明](../../env.md)，将密钥放入 Secret，并通过 `valueFrom.secretKeyRef` 引用。
 
 ## 4. 可选的 Qwen4 扩缩容
 

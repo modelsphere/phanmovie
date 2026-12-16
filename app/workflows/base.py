@@ -98,7 +98,7 @@ class WorkflowParameters(BaseModel):
     seed: int | None = None  # None = random
 
     # First-frame / style reference image (optional)
-    image: str | None = None  # http(s) URL or absolute local path
+    image: str | None = None  # Base64 input before staging, then an absolute local path
     image_strength: float = 1.0
     # Optional last-frame anchor (first/last-frame interpolation); requires ``image``.
     last_image: str | None = None
@@ -245,25 +245,14 @@ class RunHelpers:
         return os.path.join(self.work_dir, filename)
 
     def fetch_image(self, uri: str) -> str:
-        """Download (or validate) an image, return a local path under work_dir."""
+        """Copy a local image into this job's working directory."""
         import os
         import shutil
         import uuid
 
-        import httpx
+        from app.media import local_media_path
 
-        if uri.startswith("http://") or uri.startswith("https://"):
-            local = self.work_path_for(f"image_{uuid.uuid4().hex[:8]}.png")
-            with httpx.Client(follow_redirects=True, timeout=30.0) as cli:
-                resp = cli.get(uri)
-                resp.raise_for_status()
-                with open(local, "wb") as fh:
-                    fh.write(resp.content)
-            return local
-        if not os.path.isabs(uri):
-            raise ValueError(f"image must be an absolute path or http(s) URL, got: {uri!r}")
-        if not os.path.isfile(uri):
-            raise ValueError(f"image path does not exist: {uri}")
+        local_media_path(uri)
         local = self.work_path_for(f"image_{uuid.uuid4().hex[:8]}" + os.path.splitext(uri)[1])
         shutil.copyfile(uri, local)
         return local

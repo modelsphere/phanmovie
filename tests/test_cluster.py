@@ -103,7 +103,7 @@ class ClusterTest(unittest.TestCase):
         self.addCleanup(self.drop_schema)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.cfg = replace(Settings(), output_dir=self.tmp.name, archive_requests=True)
+        self.cfg = replace(Settings(), output_dir=self.tmp.name)
         env = patch.dict(
             os.environ,
             {
@@ -263,7 +263,7 @@ class ClusterTest(unittest.TestCase):
             for name in stores:
                 body = dict(self.request, content=list(self.request["content"]))
                 if name in REFERENCE_WORKFLOWS:
-                    body["content"].append({"type": "image_url", "image_url": {"url": "https://example.org/ref.png"}})
+                    body["content"].append({"type": "image_url", "image_url": {"url": "data:image/png;base64,aW1hZ2U="}})
                 if name not in ("ti2vid_two_stages", self.cfg.reference_workflow):
                     body["workflow"] = name
                 response = router.post(self.tasks, json=body)
@@ -345,7 +345,7 @@ class ClusterTest(unittest.TestCase):
                          (task,))
         poll()
         with patch("phanmovie_service.preprocess.run_for_job", side_effect=rewrite), patch(
-            "phanmovie_service.prepare.freeze_inputs", side_effect=lambda job, *, archive_requests: poll()
+            "phanmovie_service.prepare.freeze_inputs", side_effect=lambda job: poll()
         ):
             self.prepare()
         poll()
@@ -445,10 +445,24 @@ class ClusterTest(unittest.TestCase):
             self.assertEqual(replacement["submissions"], 1)
             self.store.update(replacement, release=True, phase="done")
 
-    def test_malformed_image_is_accepted_then_fails(self):
+    def test_signed_url_rejected_before_persistence(self):
+        self.request["content"].append({
+            "type": "image_url", "role": "first_frame",
+            "image_url": {"url": "https://example.invalid/frame.jpg?signature=private-value"},
+        })
+        response = self.api.post(self.tasks, json=self.request)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("Base64", response.json["error"])
+        self.assertNotIn("private-value", response.json["error"])
+        self.assert_job_totals(0, 0, 0)
+        self.assertIsNone(self.store.claim(["prepare"]))
+        self.assertFalse(list(Path(self.tmp.name).rglob("request.json")))
+        self.assertFalse(list(Path(self.tmp.name).rglob("input.json")))
+
+    def test_valid_base64_with_invalid_image_bytes_fails_during_preparation(self):
         self.assert_job_totals(0, 0, 0)
         self.request["content"].append(
-            {"type": "image_url", "role": "first_frame", "image_url": {"url": "%%%bad"}}
+            {"type": "image_url", "role": "first_frame", "image_url": {"url": "bm90IGFuIGltYWdl"}}
         )
         task = self.submit()
         self.prepare()

@@ -49,6 +49,7 @@ dist/
 video_prompts_*.txt
 outputs/
 _scratch/
+_request_archive/
 _uploads/
 _request_archive/
 _prompts/

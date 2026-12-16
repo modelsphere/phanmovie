@@ -16,7 +16,7 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any, Iterator
 
-from app.config import DEFAULT_RETENTION_HOURS
+from app.config import DEFAULT_ARCHIVE_REQUESTS, DEFAULT_RETENTION_HOURS
 from app.cluster.request_archive import clean_request_archives, preserve_before_expiry, save_request, save_rewrite
 
 logger = logging.getLogger(__name__)
@@ -59,7 +59,7 @@ class JobStore:
     """Thread-safe task index backed by atomic JSON metadata and restart recovery."""
 
     def __init__(self, retention_hours: int = DEFAULT_RETENTION_HOURS, output_root: str | None = None,
-                 *, archive_requests: bool = False) -> None:
+                 *, archive_requests: bool = DEFAULT_ARCHIVE_REQUESTS) -> None:
         self.archive_requests = archive_requests
         self._jobs: dict[str, Job] = {}
         self._lock = threading.Lock()

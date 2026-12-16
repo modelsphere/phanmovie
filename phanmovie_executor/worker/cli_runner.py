@@ -11,7 +11,7 @@ import sys
 from typing import Any
 
 from app.config import parse_lora_spec
-from app.media import materialise_input
+from app.media import local_media_path
 from phanmovie_executor.worker.messages import JobMessage
 
 logger = logging.getLogger(__name__)
@@ -303,14 +303,11 @@ def _msr_payload(
     msg: JobMessage,
     settings_snapshot: dict[str, Any],
 ) -> dict[str, Any]:
-    def local(path: str) -> str:
-        return materialise_input(path, msg.work_dir)
-
-    references = [[local(p), False] for p in params.get("reference_images") or []]
+    references = [[local_media_path(p), False] for p in params.get("reference_images") or []]
     if params.get("background_image"):
-        references.append([local(params["background_image"]), True])
+        references.append([local_media_path(params["background_image"]), True])
     audio_paths = [
-        [slot, local(path)]
+        [slot, local_media_path(path)]
         for slot, path in ((1, params.get("audio_ref1")), (2, params.get("audio_ref2")))
         if path
     ]

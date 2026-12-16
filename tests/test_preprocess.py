@@ -92,7 +92,20 @@ class _FakeLLM(BaseHTTPRequestHandler):
 
 
 class ImageInputTests(unittest.TestCase):
-    """Local/remote image → data-url conversion."""
+    """Only staged images can be inlined for the enhancer."""
+
+    def test_media_helpers_reject_remote_paths_without_fetching(self):
+        from app.media import local_media_path
+        from app.workflows.base import RunHelpers
+        from phanmovie_service.preprocess import PreprocessError, image_to_data_url
+
+        url = "https://example.invalid/frame.png?signature=private-value"
+        helpers = RunHelpers(job_id="test", output_dir="/unused", work_dir="/unused")
+        for read, error in ((image_to_data_url, PreprocessError), (local_media_path, ValueError),
+                            (helpers.fetch_image, ValueError)):
+            with self.subTest(read=read), self.assertRaisesRegex(error, "absolute local path") as exc:
+                read(url)
+            self.assertNotIn("private-value", str(exc.exception))
 
     def test_local_image_inlined(self):
         import base64

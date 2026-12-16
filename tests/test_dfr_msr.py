@@ -64,7 +64,7 @@ class DFRMSRTests(TestCase):
         msg = JobMessage(job_id="j", workflow_name="dfr_msr", parameters={
             "prompt": "x", "reference_images": ["/pic1"], "audio_ref1": "/voice",
         }, output_dir="/out", work_dir="/work")
-        with mock.patch("phanmovie_executor.worker.cli_runner.materialise_input", side_effect=lambda p, work_dir: p):
+        with mock.patch("phanmovie_executor.worker.cli_runner.local_media_path", side_effect=lambda p: p):
             payload = build_pipeline_payload(msg, settings_snapshot={})
         self.assertEqual(payload["references"], [["/pic1", False]])
         self.assertEqual(payload["audio_paths"], [[1, "/voice"]])

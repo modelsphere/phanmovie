@@ -483,12 +483,15 @@ def test_qwen4_overlay_configures_only_server():
 
     values = yaml.safe_load((DEPLOY / "qwen4/client.yaml").read_text())
     model = yaml.safe_load((DEPLOY / "qwen4/sglang.yaml").read_text())
+    values["runtime"] = {"extraEnv": [{"name": "PHANMOVIE_ENHANCER_TIMEOUT_S", "value": "180"}]}
     docs = resources(values)
     for pool in WORKFLOWS:
         workload = docs["Deployment", "movie-" + pool.replace("_", "-")]
         server, executor = workload["spec"]["template"]["spec"]["containers"]
         assert not any(e["name"].startswith("PHANMOVIE_ENHANCER_") for e in executor["env"])
         env = {e["name"]: e["value"] for e in server["env"] if e["name"].startswith("PHANMOVIE_ENHANCER_")}
+        assert env["PHANMOVIE_ENHANCER_TIMEOUT_S"] == "60"
+        assert env["PHANMOVIE_ENHANCER_PRIMARY_TIMEOUT_S"] == "60"
         cfg = config_from_settings(Settings(
             enhancer_primary_base_url=env["PHANMOVIE_ENHANCER_PRIMARY_BASE_URL"],
             enhancer_primary_model=env["PHANMOVIE_ENHANCER_PRIMARY_MODEL"],

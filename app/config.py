@@ -26,6 +26,7 @@ from phanmovie_router.protocol.env import load_env
 
 EXECUTION_GROUP_SIZE = {"per_gpu": 1, "dual_gpu_shared_dev": 2}
 DEFAULT_RETENTION_HOURS = 24
+DEFAULT_ARCHIVE_REQUESTS = True
 DEFAULT_ENHANCER_MAX_TOKENS = 16384
 DEFAULT_ENHANCER_PRIMARY_MODEL = "Qwen3.6-35B-A3B"
 DEFAULT_ENHANCER_PRIMARY_TIMEOUT_S = 60.0
@@ -167,7 +168,7 @@ class Settings:
 
     # ---------- Outputs ----------
     output_dir: str = "outputs"
-    archive_requests: bool = False
+    archive_requests: bool = DEFAULT_ARCHIVE_REQUESTS
     retention_hours: int = DEFAULT_RETENTION_HOURS
     reaper_interval_s: float = 300.0
 

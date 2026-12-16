@@ -80,43 +80,19 @@ _IMAGE_MIME_BY_EXT = {
 }
 
 
-def image_to_data_url(uri: str, timeout_s: float = 30.0) -> str:
-    """Read an image (local path or http(s) URL) as an OpenAI ``data:`` URL.
-
-    The enhancer's reference is the first-frame image, which at request time is
-    usually a file just uploaded to this backend. Sent inline rather than by URL
-    so the upstream doesn't have to reach back — which a reverse-proxied dev box
-    may not be able to do.
-    """
+def image_to_data_url(uri: str) -> str:
+    """Read a staged image and send its bytes inline to the enhancer."""
     import base64
     import mimetypes
 
-    data: bytes
-    suffix: str
-    if uri.startswith(("http://", "https://")):
-        import urllib3
-        import certifi
-
-        keys = {"cert_reqs": "CERT_REQUIRED", "ca_certs": certifi.where()}
-        with urllib3.PoolManager(**keys) as pm:
-            try:
-                resp = pm.request("GET", uri, timeout=urllib3.Timeout(
-                    connect=min(10.0, timeout_s), read=timeout_s))
-            except urllib3.exceptions.HTTPError as e:
-                raise PreprocessError(f"could not fetch image {uri!r}: {e}") from e
-            if resp.status >= 400:
-                raise PreprocessError(f"could not fetch image {uri!r}: HTTP {resp.status}")
-            data = resp.data
-        suffix = os.path.splitext(uri.split("?", 1)[0])[1].lower()
-    else:
-        if not os.path.isabs(uri):
-            raise PreprocessError(f"reference image must be absolute or http(s), got {uri!r}")
-        try:
-            with open(uri, "rb") as fh:
-                data = fh.read(MAX_IMAGE_BYTES + 1)
-        except OSError as e:
-            raise PreprocessError(f"could not read image {uri!r}: {e}") from e
-        suffix = os.path.splitext(uri)[1].lower()
+    if not os.path.isabs(uri):
+        raise PreprocessError("reference image must be an absolute local path")
+    try:
+        with open(uri, "rb") as fh:
+            data = fh.read(MAX_IMAGE_BYTES + 1)
+    except OSError as e:
+        raise PreprocessError(f"could not read image {uri!r}: {e}") from e
+    suffix = os.path.splitext(uri)[1].lower()
 
     if not data:
         raise PreprocessError(f"reference image is empty: {uri!r}")

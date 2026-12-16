@@ -1,9 +1,7 @@
 """Private request inputs on the shared volume, independent of job expiry."""
 
 from datetime import UTC, date, datetime, timedelta
-import hashlib
 import json
-import os
 from pathlib import Path
 import shutil
 from tempfile import NamedTemporaryFile
@@ -29,40 +27,14 @@ def _write_json(path, value):
             tmp.unlink(missing_ok=True)
 
 
-def remote_image_name(url):
-    suffix = Path(url.partition("?")[0].partition("#")[0]).suffix.lower()
-    if suffix not in {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif"}:
-        suffix = ".img"
-    return hashlib.sha256(url.encode()).hexdigest() + suffix
-
-
-def archive_download(job, url, local):
-    directory = archive_dir(job)
-    if not (directory / "request.json").is_file():
-        return
-    target = directory / remote_image_name(url)
-    # Publish complete bytes from our own inode. Scratch may be on another
-    # filesystem, or a later preparation attempt may see different URL content.
-    with NamedTemporaryFile(dir=directory) as tmp:
-        with open(local, "rb") as source:
-            shutil.copyfileobj(source, tmp)
-        tmp.flush()
-        try:
-            os.link(tmp.name, target)
-        except FileExistsError:
-            shutil.copyfile(target, local)
-
-
 def _store_image(directory, index, role, source):
-    if source.startswith(("http://", "https://")):
-        return {"role": role, "url": source, "file": remote_image_name(source)}
     try:
         blob, mime = decode_inline_asset(source, "image")
-        if not blob:
-            raise ValueError("empty image")
     except ValueError:
-        # Invalid image payloads are accepted and fail asynchronously.
-        return {"role": role, "submitted": source}
+        # Pre-upgrade jobs may contain signed URLs. Never retain raw values.
+        return None
+    if not blob:
+        return None
     suffix = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp",
               "image/gif": ".gif"}.get(mime, ".img")
     path = directory / f"image-{index}{suffix}"
@@ -86,28 +58,18 @@ def save_request(job, data, *, recovered=False):
     background = (data.get("background_image") or "").strip()
     if background and background != "skipped":
         sources.append(("background_image", background))
+    images = []
+    for role, source in sources:
+        image = _store_image(directory, len(images) + 1, role, source)
+        if image is not None:
+            images.append(image)
     record = {
         "task_id": job.id, "requested_at": job.requested_at, "workflow": job.workflow_name,
         "text": texts,
-        "images": [_store_image(directory, i, role, src) for i, (role, src) in enumerate(sources, 1)],
+        "images": images,
     }
     if recovered:
         record["recovered_from_job"] = True
-        # Older services only kept the normalized frames and final reference
-        # layout. Preserve available files separately from original image data.
-        scratch = Path(job.output_dir) / "_scratch" / job.id
-        uploads = Path(job.output_dir) / "_uploads"
-        prepared = []
-        for role, value in _parameter_images(job.parameters):
-            path = Path(value)
-            if not path.is_absolute() or not (path.is_relative_to(scratch) or path.parent == uploads):
-                continue
-            if path.resolve() != path or not path.is_file():
-                continue
-            filename = f"prepared-{len(prepared) + 1}{path.suffix}"
-            shutil.copyfile(path, directory / filename)
-            prepared.append({"role": role, "file": filename})
-        record["prepared_images"] = prepared
     _write_json(directory / "request.json", record)
     save_rewrite(job)
 
@@ -156,8 +118,8 @@ def preserve_before_expiry(job, now=None):
     prompt = job.request_metadata.get("prompt_preprocess", {}).get("original_prompt", params.get("prompt", ""))
     content = [{"type": "text", "text": prompt}]
     for role, value in _parameter_images(params):
-        # A prepared local path is only a snapshot. An inline JPEG may also
-        # begin with '/' (base64), so distinguish actual service-owned paths.
+        # Only recover inline originals. Prepared files can come from legacy
+        # downloads, and a Base64 JPEG may itself begin with a slash.
         if not Path(value).is_relative_to(job.output_dir):
             content.append({"type": "image_url", "role": role, "image_url": value})
     save_request(job, {"content": content}, recovered=True)

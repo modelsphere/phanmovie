@@ -5,22 +5,19 @@ import math
 import os
 from pathlib import Path
 import re
-import shutil
 import threading
 import time
 import uuid
 
 from flask import Blueprint, current_app, jsonify, request, send_file, url_for
-import httpx
 from psycopg.errors import LockNotAvailable, QueryCanceled
 from psycopg_pool import PoolTimeout
 from werkzeug.exceptions import BadRequest, UnsupportedMediaType
 
 from phanmovie_service import preprocess
-from app.cluster.request_archive import archive_dir, archive_download, remote_image_name
-from app.media import decode_inline_asset, materialise_input
+from app.media import decode_inline_asset
 from phanmovie_service.job_preprocess import preprocess_then_submit
-from phanmovie_router.protocol import REFERENCE_WORKFLOWS, TASKS, v3_workflow
+from phanmovie_router.protocol import REFERENCE_WORKFLOWS, TASKS, media_payload, v3_workflow
 from phanmovie_router.protocol.errors import error_response
 
 bp = Blueprint('v3', __name__)
@@ -87,15 +84,6 @@ def adaptive_dimensions(resolution, image_size, divisor=64):
     return (long, short) if width >= height else (short, long)
 
 
-def _payload(block, kind):
-    value = block.get(kind + '_url')
-    if isinstance(value, dict):
-        value = value.get('url')
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f'{kind}_url must be a URL or base64 string')
-    return value.strip()
-
-
 def parse_request(data, settings):
     if not isinstance(data, dict):
         raise ValueError('request body must be a JSON object')
@@ -122,11 +110,11 @@ def parse_request(data, settings):
                 raise ValueError('invalid image role')
             target = (first_frames if role == 'first_frame' else last_frames if role == 'last_frame'
                       else backgrounds if role == 'background_image' else images)
-            target.append(_payload(block, 'image'))
+            target.append(media_payload(block.get(kind), kind))
         elif kind == 'audio_url':
             if role not in (None, 'reference_audio'):
                 raise ValueError('invalid audio role')
-            audios.append(_payload(block, 'audio'))
+            audios.append(media_payload(block.get(kind), kind))
         else:
             raise ValueError(f'unsupported content type: {kind!r}')
     prompt = '\n'.join(text).strip()
@@ -144,10 +132,7 @@ def parse_request(data, settings):
         raise ValueError('at most one last_frame image is supported')
     if last_frames and not first_frames:
         raise ValueError('last_frame requires a first_frame image')
-    background_control = data.get('background_image')
-    if background_control is not None and not isinstance(background_control, str):
-        raise ValueError('background_image must be skipped, a URL/base64 string, null or empty')
-    background_control = background_control.strip() if background_control else None
+    background_control = media_payload(data.get('background_image'), 'background_image')
     if background_control and background_control != 'skipped':
         if backgrounds:
             raise ValueError('background_image must not duplicate a background content block')
@@ -238,29 +223,8 @@ def parse_request(data, settings):
                                  workflow_type=('MSR' if version == 'v2' else 'MSR_V1') if is_msr else 'FLI' if is_fli else 'I2V' if first_frames else 'T2V'), warnings
 
 
-def _stage_asset(value, kind, work_dir, *, download=False):
-    mime = None
-    if value.startswith(('http://', 'https://')):
-        if not download:
-            return value
-        import certifi
-        import urllib3
-        try:
-            with urllib3.PoolManager(cert_reqs='CERT_REQUIRED', ca_certs=certifi.where()) as pool:
-                response = pool.request('GET', value, preload_content=False,
-                                        timeout=urllib3.Timeout(connect=10, read=30),
-                                        retries=urllib3.Retry(total=2, redirect=2, connect=0, read=0, status=0))
-                try:
-                    if response.status >= 400:
-                        raise ValueError(f'image download failed: HTTP {response.status}')
-                    blob = response.read(24 * 1024 * 1024 + 1)
-                finally:
-                    response.close()
-                    response.release_conn()
-        except urllib3.exceptions.HTTPError as exc:
-            raise ValueError(f'image download failed: {exc}') from exc
-    else:
-        blob, mime = decode_inline_asset(value, kind)
+def _stage_asset(value, kind, work_dir):
+    blob, mime = decode_inline_asset(value, kind)
     if not blob or len(blob) > 24 * 1024 * 1024:
         raise ValueError('asset must contain 1..24 MiB of data')
     suffix = {'image/jpeg': '.jpg', 'image/png': '.png', 'audio/mpeg': '.mp3',
@@ -274,31 +238,6 @@ def _stage_asset(value, kind, work_dir, *, download=False):
     return str(path)
 
 
-def _stage_image(job, value, *, archive_requests, frame=False):
-    if not value.startswith(('http://', 'https://')):
-        return _stage_asset(value, 'image', job.work_dir)
-    archive = archive_dir(job)
-    target = archive / remote_image_name(value)
-    if archive_requests and target.is_file():
-        local = Path(job.work_dir) / (uuid.uuid4().hex + target.suffix)
-        shutil.copyfile(target, local)
-        return str(local)
-    # Keep the original download before EXIF conversion or MSR slot reordering.
-    # MSR keeps its existing media downloader and the enhancer reuses its bytes.
-    if frame:
-        local = _stage_asset(value, 'image', job.work_dir, download=True)
-    else:
-        try:
-            local = materialise_input(value, job.work_dir)
-        except httpx.HTTPError:
-            # Preserve MSR's enhancer fallback and handling of unused references.
-            # A retained image can still be fetched when generation inputs are frozen.
-            return value
-    if archive_requests:
-        archive_download(job, value, local)
-    return local
-
-
 def _process(job_id, params, workflow, settings, store, supervisor_fn, *, record_attempt=None, enhancer_request=None):
     try:
         job = store.get(job_id)
@@ -309,7 +248,7 @@ def _process(job_id, params, workflow, settings, store, supervisor_fn, *, record
             for field, name in (('image', 'first_frame.png'), ('last_image', 'last_frame.png')):
                 if not params.get(field):
                     continue
-                source = Path(_stage_image(job, params[field], archive_requests=settings.archive_requests, frame=True))
+                source = Path(_stage_asset(params[field], 'image', job.work_dir))
                 target = Path(job.work_dir) / name
                 with Image.open(source) as image:
                     # Normalize EXIF orientation so both sizing and conditioning see the same pixels.
@@ -323,9 +262,11 @@ def _process(job_id, params, workflow, settings, store, supervisor_fn, *, record
                 params[field] = str(target)
             metadata['dimensions'] = f"{params['width']}x{params['height']}"
         if 'reference_images' in params:
-            params['reference_images'] = [_stage_image(job, value, archive_requests=settings.archive_requests) for value in params['reference_images']]
+            params['reference_images'] = [
+                _stage_asset(value, 'image', job.work_dir) for value in params['reference_images']
+            ]
         if params.get('background_image'):
-            params['background_image'] = _stage_image(job, params['background_image'], archive_requests=settings.archive_requests)
+            params['background_image'] = _stage_asset(params['background_image'], 'image', job.work_dir)
         for field in ('audio_ref1', 'audio_ref2'):
             if params.get(field):
                 params[field] = _stage_asset(params[field], 'audio', job.work_dir)
@@ -363,7 +304,7 @@ def create_task():
         if settings.pool and settings.pool != name:
             return jsonify(error='workflow belongs to another pool'), 503
         workflow = current_app.extensions['workflow_registry'][name]
-        # Save the original inputs at acceptance. Fetch and prepare media off-thread.
+        # Save the original inputs at acceptance. Prepare media off-thread.
         validated = workflow.parameters_class.model_validate(params)
         store = current_app.extensions['job_store']
         durable = current_app.extensions.get("durable_queue")

@@ -37,7 +37,7 @@ def test_standalone_router_reads_its_own_env_file(tmp_path, monkeypatch):
     with httpx.Client(transport=httpx.MockTransport(upstream)) as client:
         public = create_app(client=client).test_client()
         assert public.post(TASKS, json={"workflow": "dfr_high_quality"}).status_code == 200
-        assert public.post(TASKS, json={"background_image": "https://example.org/bg.png"}).status_code == 200
+        assert public.post(TASKS, json={"background_image": "data:image/png;base64,Ymc="}).status_code == 200
     assert hosts == ["dfr", "msr"]
 
 
@@ -50,20 +50,20 @@ def test_standalone_router_reads_its_own_env_file(tmp_path, monkeypatch):
             TASKS,
             {
                 "content": [
-                    {"type": "image_url", "role": "first_frame"},
-                    {"type": "image_url", "role": "last_frame"},
+                    {"type": "image_url", "image_url": {"url": "aW1hZ2U="}, "role": "first_frame"},
+                    {"type": "image_url", "image_url": {"url": "aW1hZ2U="}, "role": "last_frame"},
                 ]
             },
             "ti2vid-two-stages",
         ),
-        (TASKS, {"content": [{"type": "image_url"}]}, "dfr-msr"),
+        (TASKS, {"content": [{"type": "image_url", "image_url": "aW1hZ2U="}]}, "dfr-msr"),
         (
             TASKS,
-            {"content": [{"type": "image_url", "role": "reference_image"}], "workflow": "msr_two_stages"},
+            {"content": [{"type": "image_url", "image_url": {"url": "aW1hZ2U="}, "role": "reference_image"}], "workflow": "msr_two_stages"},
             "msr-two-stages",
         ),
-        (TASKS, {"background_image": "https://example/image"}, "dfr-msr"),
-        (TASKS, {"content": [{"type": "audio_url"}], "background_image": "skipped"}, "ti2vid-two-stages"),
+        (TASKS, {"background_image": "Ymc="}, "dfr-msr"),
+        (TASKS, {"content": [{"type": "audio_url", "audio_url": "dm9pY2U="}], "background_image": "skipped"}, "ti2vid-two-stages"),
     ],
 )
 def test_creation_uses_workflow_and_preserves_request(path, data, target):
@@ -86,6 +86,21 @@ def test_creation_uses_workflow_and_preserves_request(path, data, target):
         },
     )
     assert response.status_code == 200
+
+
+@pytest.mark.parametrize("field", ["image_url", "audio_url", "background_image"])
+def test_media_urls_never_reach_a_backend(field):
+    client = router(lambda _: pytest.fail("forwarded a media URL"))
+    url = "https://example.invalid/media?signature=private-value"
+    body = {"model": "phan-m1", "content": [{"type": "text", "text": "hello"}]}
+    if field == "background_image":
+        body[field] = url
+    else:
+        body["content"].append({"type": field, field: {"url": url}})
+    response = client.post(TASKS, json=body)
+    assert response.status_code == 400
+    assert "Base64" in response.json["error"]
+    assert "private-value" not in response.json["error"]
 
 
 def test_round_robin_shared_reads_and_ranges():
@@ -143,7 +158,7 @@ def test_unavailable_workflow_preserves_v3_error():
         mapping={"ti2vid_two_stages": ["http://ordinary"]},
         reference_workflow="msr_two_stages",
     )
-    assert client.post(TASKS, json={"content": [{"type": "image_url"}]}).status_code == 503
+    assert client.post(TASKS, json={"content": [{"type": "image_url", "image_url": "aW1hZ2U="}]}).status_code == 503
 
 
 def test_video_download_stream_is_closed_on_disconnect():

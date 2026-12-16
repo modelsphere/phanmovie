@@ -1,6 +1,6 @@
 # Phanmovie V3 API
 
-示例使用本地服务。先运行 `export BASE_URL=http://127.0.0.1:8000`。通过 Router 调用时可改用端口 8080。示例域名和任务 ID 供说明格式使用，请换成实际素材地址和创建任务返回的 ID。
+示例使用本地服务。先运行 `export BASE_URL=http://127.0.0.1:8000`。通过 Router 调用时可改用端口 8080。请用本地素材文件和创建任务返回的 ID 替换示例中的文件名和任务 ID。
 
 ## 接口列表
 
@@ -44,7 +44,9 @@ POST /api/v3/contents/generations/tasks
 
 - 首帧、尾帧各最多 1 张。尾帧必须配首帧。首尾帧同时提供时，提示词可省略。首帧和尾帧均不能与主体图、背景图或参考音频混用。
 - 参考生成最多使用 4 张主体图、1 张背景图和 2 段音频。自动识别背景时可传 5 张候选图。第 1、2 段音频分别绑定第 1、2 张主体图。
-- JSON 请求体上限为 32 MiB。每个 Base64 素材解码后、每张通过 URL 下载的首帧或尾帧图片均不得超过 24 MiB。
+- **图片和音频只接受 Base64**，可传纯 Base64 或带 `data:<MIME>;base64,` 前缀的字符串。`image_url`、`audio_url` 和对象中的 `url` 是兼容字段名。同样的限制适用于顶层 `background_image`。
+- 若素材来自链接，请由调用方或前置节点先下载并编码。提交素材 URL 或格式错误的 Base64 会返回 HTTP 400，不创建任务。图片内容在后台校验。
+- JSON 请求体上限为 32 MiB，包含 Base64 编码开销。每个素材解码后不得超过 24 MiB。
 
 ### JSON 请求参数
 
@@ -59,7 +61,7 @@ POST /api/v3/contents/generations/tasks
 | `fps`              | integer           | 否       | 基础帧率                                                  | 1～60，默认 24                                                                  |
 | `seed`             | integer 或 `null` | 否       | 随机种子                                                  | 0 至 2^63 − 1。省略或传 `null` 时由工作流决定                                   |
 | `use_lora`         | string 或 `null`  | 否       | 风格 LoRA 名称                                            | 默认 `phanmovie`，传 `null` 关闭                                                |
-| `background_image` | string 或 `null`  | 否       | 指定背景图或跳过自动识别。已在 `content` 中指定背景时省略 | 素材地址、Base64 或 `skipped`。有主体图且未指定背景时默认自动识别               |
+| `background_image` | string 或 `null`  | 否       | 指定背景图或跳过自动识别。已在 `content` 中指定背景时省略 | Base64 或 `skipped`。有主体图且未指定背景时默认自动识别               |
 | `msr_version`      | string            | 否       | 参考素材协议版本                                          | `v1`（默认）、`v2`                                                              |
 | `parameters`       | object            | 否       | 高级生成参数                                              | 默认 `{}`                                                                       |
 
@@ -70,9 +72,9 @@ POST /api/v3/contents/generations/tasks
 | `type`      | string           | 是                           | 这一项提供什么内容。填写与 `type` 同名的字段来传入内容 | `text`（文本）、`image_url`（图片）、`audio_url`（音频）                                                                                                |
 | `role`      | string           | 否                           | 这张图或这段音频如何用于生成。文本项省略               | 图片可填 `first_frame`（首帧）、`last_frame`（尾帧）、`reference_image`（主体参考图，默认）、`background_image`（背景图）。音频默认为 `reference_audio` |
 | `text`      | string           | `type` 为 `text` 时必填      | 描述要生成的画面。多段文本按换行拼接                   | 非空提示词，最多 400,000 字符。首尾帧任务可省略整个文本项                                                                                               |
-| `image_url` | object 或 string | `type` 为 `image_url` 时必填 | 一张图片                                               | 含 `url` 字段的对象，或直接传素材字符串                                                                                                                 |
-| `audio_url` | object 或 string | `type` 为 `audio_url` 时必填 | 一段音频                                               | 含 `url` 字段的对象，或直接传素材字符串                                                                                                                 |
-| `url`       | string           | 使用对象写法时必填           | 位于 `image_url` 或 `audio_url` 对象内                 | HTTP(S) 地址、Base64 Data URL 或原始 Base64                                                                                                             |
+| `image_url` | object 或 string | `type` 为 `image_url` 时必填 | 一张图片                                               | 含 `url` 字段的对象，或直接传 Base64 字符串                                                                                                                 |
+| `audio_url` | object 或 string | `type` 为 `audio_url` 时必填 | 一段音频                                               | 含 `url` 字段的对象，或直接传 Base64 字符串                                                                                                                 |
+| `url`       | string           | 使用对象写法时必填           | 位于 `image_url` 或 `audio_url` 对象内                 | 纯 Base64 或带 `data:<MIME>;base64,` 前缀的 Base64                                                                                                             |
 
 #### `parameters` 中的字段
 
@@ -97,23 +99,6 @@ POST /api/v3/contents/generations/tasks
 | `msr_stage_2` | number 或 `null` | `dfr_msr` 第二阶段参考控制 | 0 关闭，正值启用全强度图片参考并按该值缩放音频参考强度。范围 0～1，省略或传 `null` 时使用服务端配置，默认 0 |
 | `spatial_upscalings`       | integer          | 空间放大轮数                                                                     | `dfr_high_quality` 取 1（默认）或 2，`dfr_msr` 固定为 1     |
 | `temporal_upscalings`      | integer          | 时间放大轮数，每轮使输出帧率翻倍                                                 | `dfr_high_quality` 取 0（默认）、1 或 2，`dfr_msr` 固定为 0 |
-
-### 首帧生成（图片 URL）
-
-`BASE_URL` 为服务地址。请将图片 URL 替换为服务可访问的地址。
-
-```Bash
-curl --location "${BASE_URL}/api/v3/contents/generations/tasks" \
-  -H 'Content-Type: application/json' \
-  --data-binary '{
-    "model": "phan-m1",
-    "content": [
-      {"type": "text", "text": "帆船缓缓驶离码头。"},
-      {"type": "image_url", "role": "first_frame", "image_url": {"url": "https://example.org/first.jpg"}}
-    ],
-    "ratio": "adaptive"
-  }'
-```
 
 ### 首帧生成（Base64 图片）
 
@@ -147,20 +132,23 @@ curl --location "${BASE_URL}/api/v3/contents/generations/tasks" \
 
 ### 多主体参考生成（图片和音频）
 
-示例将第一段参考音频绑定到第一张主体图。
+示例读取本地的 `person.jpg` 和 `voice.wav`，将第一段参考音频绑定到第一张主体图。
 
 ```Bash
+IMAGE_BASE64=$(base64 < person.jpg | tr -d '\r\n')
+AUDIO_BASE64=$(base64 < voice.wav | tr -d '\r\n')
 curl --location "${BASE_URL}/api/v3/contents/generations/tasks" \
-  -H 'Content-Type: application/json' \
-  --data-binary '{
-    "model": "phan-m1", "workflow": "dfr_msr",
-    "content": [
-      {"type": "text", "text": "Image1 中的人面向镜头，用 Audio1 的声音打招呼。"},
-      {"type": "image_url", "role": "reference_image", "image_url": {"url": "https://example.org/person.jpg"}},
-      {"type": "audio_url", "role": "reference_audio", "audio_url": {"url": "https://example.org/voice.wav"}}
-    ],
-    "background_image": "skipped"
-  }'
+  -H 'Content-Type: application/json' --data-binary @- <<JSON
+{
+  "model": "phan-m1", "workflow": "dfr_msr",
+  "content": [
+    {"type": "text", "text": "Image1 中的人面向镜头，用 Audio1 的声音打招呼。"},
+    {"type": "image_url", "role": "reference_image", "image_url": "data:image/jpeg;base64,${IMAGE_BASE64}"},
+    {"type": "audio_url", "role": "reference_audio", "audio_url": "data:audio/wav;base64,${AUDIO_BASE64}"}
+  ],
+  "background_image": "skipped"
+}
+JSON
 ```
 
 ### 成功响应
@@ -228,7 +216,7 @@ curl --location "${BASE_URL}/api/v3/contents/generations/tasks" \
 GET /api/v3/contents/generations/tasks/{task_id}
 ```
 
-任务默认从创建时起保留 24 小时。长期请求归档默认关闭，启用后的数据范围见 [环境变量说明](env.md)。
+任务默认从创建时起保留 24 小时。请求归档默认开启，删除任务不会立即清除已归档的输入。数据范围和关闭方法见[环境变量说明](env.md)。
 
 需要记录提示词改写时，客户端在提交任务的 POST 请求头 `X-Phanmovie-Prompt-Trace` 中发送自行生成的随机值，查询该任务时携带同一请求头。改写结束后，响应的 `metadata.prompt_preprocess` 包含 `enhanced_prompt` 和布尔值 `enhancement_fallback`。回退到原提示词时，后者为 `true`，改写文本为 `null`。常规轮询以及改写尚未完成时的响应省略该对象。
 
@@ -281,7 +269,7 @@ HTTP 200。
 
 ### 任务执行失败
 
-查询已受理的失败任务仍返回 HTTP 200。例如，图片 Base64 解码失败时，响应包含以下字段。
+查询已受理的失败任务仍返回 HTTP 200。例如，首帧图片的宽高比超出支持范围时，响应包含以下字段。
 
 ```JSON
 {
@@ -289,7 +277,7 @@ HTTP 200。
   "status": "failed",
   "framespersecond": 24,
   "metadata": {"stage": "failed"},
-  "error": {"code": "server_error", "message": "invalid image base64 payload"}
+  "error": {"code": "server_error", "message": "first-frame aspect ratio cannot fit the backend size limits"}
 }
 ```
 
