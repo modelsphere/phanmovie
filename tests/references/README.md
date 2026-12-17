@@ -1,20 +1,21 @@
-Place your own MSR test inputs here (these media files are not committed):
+# Reference media for smoke tests
 
-- image1.png
-- image2.png
-- image3.png
-- audio1.mp3
-- audio2.mp3
+Place your own multi-subject reference (MSR) inputs in this directory. Keep these media files out of Git.
 
-All three images are sent as subject reference images, in numeric order.
-Audio1 pairs with image1; audio2 pairs with image2. Image3 is not implicitly
-classified as a background. Override --msr-prompt to match your actual inputs.
+- `image1.png`
+- `image2.png`
+- `image3.png`
+- `audio1.mp3`
+- `audio2.mp3`
 
-Run both tests against an already running app.server:
+The script submits all three images as subject references in numeric order. It pairs the first two images with their corresponding audio clips. The third image remains a subject reference. Use `--msr-prompt` to describe your own inputs.
 
-    python scripts/smoke_v3.py --url http://127.0.0.1:8000
+Run both smoke tests from the repository root against a running service with both workflows available.
 
-Use --case t2v or --case msr for a single test. Videos default to
-outputs/api_v3_smoke/. Relative --references-dir/--output-dir overrides are
-relative to your shell's current working directory; default paths are relative
-to the repository, so the script can be launched from any directory.
+```bash
+python scripts/smoke_v3.py --url http://127.0.0.1:8000
+```
+
+Use `--case t2v` or `--case msr` to run a single test. With the default single-host Compose deployment, use `--url http://127.0.0.1:8080 --case t2v`.
+
+Videos default to `outputs/api_v3_smoke/`. Default paths are relative to the repository. The script resolves relative `--references-dir` and `--output-dir` overrides from your current working directory.

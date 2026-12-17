@@ -1,0 +1,114 @@
+# Single-host, two-GPU deployment. Use standalone.sh to initialize private settings.
+x-runtime: &runtime
+  PHANMOVIE_POOL: ti2vid_two_stages
+  PHANMOVIE_DATABASE_URL: "postgresql://phanmovie:${PM_DB_PASSWORD:?run standalone.sh}@db:5432/phanmovie"
+  PHANMOVIE_INTERNAL_TOKEN: "${PM_INTERNAL_TOKEN:?run standalone.sh}"
+  PHANMOVIE_MODEL_ROOT: "${PHANMOVIE_MODEL_ROOT:-/mnt/models}"
+  PHANMOVIE_OUTPUT_DIR: /data/phanmovie
+  PHANMOVIE_EXECUTION_MODE: dual_gpu_shared_dev
+  PHANMOVIE_GPU_IDS: "0,1"
+  PHANMOVIE_ARCHIVE_REQUESTS: "${PHANMOVIE_ARCHIVE_REQUESTS:-true}"
+
+x-mounts: &mounts
+  - type: bind
+    source: "${PHANMOVIE_MODELS_DIR:-/mnt/models}"
+    target: "${PHANMOVIE_MODELS_DIR:-/mnt/models}"
+    read_only: true
+    bind: {create_host_path: false}
+  - type: bind
+    source: "${PHANMOVIE_SHARED_DIR:-../outputs/standalone}"
+    target: /data/phanmovie
+    bind: {create_host_path: false}
+
+services:
+  db:
+    image: "${PHANMOVIE_POSTGRES_IMAGE:-postgres:16-alpine}"
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: phanmovie
+      POSTGRES_DB: phanmovie
+      POSTGRES_PASSWORD: "${PM_DB_PASSWORD:?run standalone.sh}"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "phanmovie", "-d", "phanmovie"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  server:
+    image: "${PHANMOVIE_SERVICE_IMAGE:-phanmovie-service:local}"
+    command: ["service"]
+    restart: unless-stopped
+    stop_grace_period: 60s
+    depends_on:
+      db: {condition: service_healthy}
+    environment:
+      <<: *runtime
+      PHANMOVIE_EXECUTOR_URL: http://executor:8100
+      PHANMOVIE_HOST: 0.0.0.0
+      PHANMOVIE_PROXY_HOPS: "1"
+    volumes: *mounts
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/readyz', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  executor:
+    image: "${PHANMOVIE_GPU_IMAGE:-phanmovie-executor:local}"
+    command: ["executor"]
+    restart: unless-stopped
+    stop_grace_period: 60s
+    depends_on:
+      server: {condition: service_healthy}
+    environment:
+      <<: *runtime
+      PHANMOVIE_EXECUTOR_BIND: 0.0.0.0:8100
+    volumes: *mounts
+    shm_size: 16gb
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${PM_GPU_0:-0}", "${PM_GPU_1:-1}"]
+              capabilities: [gpu]
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import json, os, sys
+          from urllib.request import Request, urlopen
+          auth = "Bearer " + os.environ["PHANMOVIE_INTERNAL_TOKEN"]
+          req = Request("http://127.0.0.1:8100/ready", headers={"Authorization": auth})
+          sys.exit(0 if json.load(urlopen(req, timeout=3))["ready"] else 1)
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  router:
+    image: "${PHANMOVIE_ROUTER_IMAGE:-phanmovie-router:local}"
+    restart: unless-stopped
+    depends_on:
+      server: {condition: service_healthy}
+      executor: {condition: service_healthy}
+    environment:
+      PHANMOVIE_HOST: 0.0.0.0
+      PHANMOVIE_ROUTER_POOLS: '{"ti2vid_two_stages":["http://server:8000"]}'
+    ports:
+      - "127.0.0.1:${PHANMOVIE_ROUTER_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/readyz', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+networks:
+  default:
+    driver: bridge
+
+volumes:
+  pgdata:

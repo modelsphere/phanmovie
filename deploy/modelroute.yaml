@@ -1,9 +1,0 @@
-# Replace the gateway resources and public URL together.
-modelRoute:
-  enabled: true
-  route: phanmovie
-  openrestyService: gateway/video-proxy
-  outputConfigMap: gateway/video-routes
-server:
-  config:
-    publicBaseUrl: https://video.example.org/phanmovie

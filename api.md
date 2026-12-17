@@ -1,140 +1,136 @@
 # Phanmovie V3 API
 
-示例使用本地服务。先运行 `export BASE_URL=http://127.0.0.1:8000`。通过 Router 调用时可改用端口 8080。请用本地素材文件和创建任务返回的 ID 替换示例中的文件名和任务 ID。
+Run `export BASE_URL=http://127.0.0.1:8000` to call the Server directly. Use port `8080` for the Router. Replace the sample filenames with local files and use the task ID returned by your own request.
 
-## 接口列表
+## Endpoints
 
-1. `POST /api/v3/contents/generations/tasks` — 异步提交视频生成任务
+| Method | Path | Purpose |
+| --- | --- | --- |
+| POST | `/api/v3/contents/generations/tasks` | [Submit a video generation task](#submit-a-video-generation-task) |
+| GET | `/api/v3/contents/generations/tasks/{task_id}` | [Check task status and results](#check-task-status-and-results) |
+| GET | `/download/output/{task_id}.mp4` | [Download a video](#download-a-video) |
+| GET | `/api/v3/contents/generations/config` | [List workflows and defaults](#list-workflows-and-defaults) |
+| GET | `/health` | [Check service health](#check-service-health) |
 
-2. `GET /api/v3/contents/generations/tasks/{task_id}` — 查询任务状态和结果
+## Submit a video generation task
 
-3. `GET /download/output/{task_id}.mp4` — 下载生成的视频
-
-4. `GET /api/v3/contents/generations/config` — 查询工作流和默认参数
-
-5. `GET /health` — 健康检查
-
-## 异步提交视频生成任务
-
-### 接口说明
-
-提交成功后立即返回 `task_id`。素材处理和视频生成在后台执行，使用 `task_id` 查询结果。
-
-```Plain
+```text
 POST /api/v3/contents/generations/tasks
 ```
 
-### 请求头
+The Server returns a `task_id` as soon as it accepts the task. Media processing and video generation run in the background. Poll the task ID for progress and results.
 
-| Header         | 是否必填 | 说明               |
-| -------------- | -------- | ------------------ |
-| `Content-Type` | 是       | `application/json` |
-| `Authorization` | 取决于入口网关 | 仅在自行部署的网关要求时附加。默认 Router 和 Service 不校验外部 API 密钥 |
+### Request headers
 
-### 模型与输入约束
+| Header | Required | Value |
+| --- | --- | --- |
+| `Content-Type` | Yes | `application/json` |
+| `Authorization` | Depends on the gateway | Supply the credentials your gateway requires. The Router and Server do not check external API keys by default. |
 
-`model` 固定为 `phan-m1`。`workflow` 可以省略，按输入素材选择。
+### Model and input constraints
 
-| 生成方式       | 工作流              | 支持的输入                       | 选择方式                             |
-| -------------- | ------------------- | -------------------------------- | ------------------------------------ |
-| 两阶段生成     | `ti2vid_two_stages` | 文本、首帧、首尾帧               | 文本、首帧和首尾帧请求的默认工作流   |
-| DFR 生成       | `dfr_high_quality`  | 文本、首帧                       | 显式指定，可设置空间和时间放大轮数   |
-| DFR 参考生成   | `dfr_msr`           | 主体参考图或背景图，可配参考音频 | 参考生成的默认工作流，也可显式指定   |
-| 两阶段参考生成 | `msr_two_stages`    | 主体参考图或背景图，可配参考音频 | 显式指定，或由服务设为默认参考工作流 |
+Set `model` to `phan-m1`. If you omit `workflow`, the service selects a workflow based on the input media.
 
-- 首帧、尾帧各最多 1 张。尾帧必须配首帧。首尾帧同时提供时，提示词可省略。首帧和尾帧均不能与主体图、背景图或参考音频混用。
-- 参考生成最多使用 4 张主体图、1 张背景图和 2 段音频。自动识别背景时可传 5 张候选图。第 1、2 段音频分别绑定第 1、2 张主体图。
-- **图片和音频只接受 Base64**，可传纯 Base64 或带 `data:<MIME>;base64,` 前缀的字符串。`image_url`、`audio_url` 和对象中的 `url` 是兼容字段名。同样的限制适用于顶层 `background_image`。
-- 若素材来自链接，请由调用方或前置节点先下载并编码。提交素材 URL 或格式错误的 Base64 会返回 HTTP 400，不创建任务。图片内容在后台校验。
-- JSON 请求体上限为 32 MiB，包含 Base64 编码开销。每个素材解码后不得超过 24 MiB。
+| Mode | Workflow | Supported inputs | Selection |
+| --- | --- | --- | --- |
+| Two-stage | `ti2vid_two_stages` | Text, first frame, or first and last frames | Default for text and keyframes |
+| DFR | `dfr_high_quality` | Text or first frame | Select explicitly to control spatial and temporal upscaling |
+| DFR reference | `dfr_msr` | Subject or background images, optional audio | Default for reference generation |
+| Two-stage reference | `msr_two_stages` | Subject or background images, optional audio | Select explicitly or configure as the server's default reference workflow |
 
-### JSON 请求参数
+- Supply at most one first frame and one last frame. A last frame requires a first frame. With both frames, the prompt is optional. Keyframes cannot be combined with subject images, a background image or reference audio.
+- Reference generation accepts up to four subject images, one background image and two audio clips. For automatic background detection, you can provide five candidate images. Audio clips one and two pair with subject images one and two respectively.
+- **Images and audio must be Base64-encoded.** Use raw Base64 or a string beginning with `data:<MIME>;base64,`. The field names `image_url`, `audio_url` and nested `url` are retained for compatibility. The same encoding rules apply to the top-level `background_image`.
+- If a source is remote, download and encode it in the client or an upstream gateway. Media URLs and malformed Base64 return HTTP 400 before the service creates a task. The service checks image contents in the background.
+- The JSON body is limited to 32 MiB, including Base64 overhead. Each decoded asset must be at most 24 MiB.
 
-| 字段               | 类型              | 是否必填 | 说明                                                      | 取值或默认值                                                                    |
-| ------------------ | ----------------- | -------- | --------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| `model`            | string            | 是       | 模型名称                                                  | `phan-m1`                                                                 |
-| `content`          | array             | 是       | 每段文本、每张图、每段音频各占一个对象                    | 至少 1 项                                                                       |
-| `workflow`         | string            | 否       | 指定生成工作流                                            | 上表四种名称。省略时自动选择                                                    |
-| `resolution`       | string            | 否       | 目标短边。输出宽高均不超过 1920 像素                      | `256p`～`1920p`，默认 `768p`                                                    |
-| `ratio`            | string            | 否       | 视频宽高比                                                | 默认 `16:9`，可传 `9:16`、`1:1` 等正整数比例。有首帧时只接受 `adaptive`，可省略 |
-| `duration`         | number            | 否       | 视频时长，单位为秒，小数向下取整                          | ≥ 1，默认 5                                                                     |
-| `fps`              | integer           | 否       | 基础帧率                                                  | 1～60，默认 24                                                                  |
-| `seed`             | integer 或 `null` | 否       | 随机种子                                                  | 0 至 2^63 − 1。省略或传 `null` 时由工作流决定                                   |
-| `use_lora`         | string 或 `null`  | 否       | 风格 LoRA 名称                                            | 默认 `phanmovie`，传 `null` 关闭                                                |
-| `background_image` | string 或 `null`  | 否       | 指定背景图或跳过自动识别。已在 `content` 中指定背景时省略 | Base64 或 `skipped`。有主体图且未指定背景时默认自动识别               |
-| `msr_version`      | string            | 否       | 参考素材协议版本                                          | `v1`（默认）、`v2`                                                              |
-| `parameters`       | object            | 否       | 高级生成参数                                              | 默认 `{}`                                                                       |
+### JSON request fields
 
-#### `content` 中每个对象的字段
+| Field | Type | Required | Description and defaults |
+| --- | --- | --- | --- |
+| `model` | string | Yes | Use `phan-m1`. |
+| `content` | array | Yes | At least one item. Use a separate object for each text segment, image and audio clip. |
+| `workflow` | string | No | One of the four workflows above. Omit to select automatically. |
+| `resolution` | string | No | Target short side, `256p` to `1920p`. Defaults to `768p`. Neither output dimension exceeds 1920 pixels. |
+| `ratio` | string | No | Positive integer ratio such as `16:9` (default), `9:16` or `1:1`. With a first frame, omit this field or set it to `adaptive`. |
+| `duration` | number | No | Duration in seconds, rounded down. Minimum 1, default 5. |
+| `fps` | integer | No | Base frame rate from 1 to 60. Defaults to 24. |
+| `seed` | integer or `null` | No | From 0 to 2^63 − 1. Omit or pass `null` to let the workflow choose. |
+| `use_lora` | string or `null` | No | Style LoRA name. Defaults to `phanmovie`. Pass `null` to disable it. |
+| `background_image` | string or `null` | No | Base64 image or `skipped` to bypass automatic detection. Omit if supplied in `content`. With subject images and no explicit background, detection runs by default. |
+| `msr_version` | string | No | Reference media protocol, `v1` (default) or `v2`. |
+| `parameters` | object | No | Advanced generation settings. Defaults to `{}`. |
 
-| 字段        | 类型             | 是否必填                     | 说明                                                   | 取值或默认值                                                                                                                                            |
-| ----------- | ---------------- | ---------------------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `type`      | string           | 是                           | 这一项提供什么内容。填写与 `type` 同名的字段来传入内容 | `text`（文本）、`image_url`（图片）、`audio_url`（音频）                                                                                                |
-| `role`      | string           | 否                           | 这张图或这段音频如何用于生成。文本项省略               | 图片可填 `first_frame`（首帧）、`last_frame`（尾帧）、`reference_image`（主体参考图，默认）、`background_image`（背景图）。音频默认为 `reference_audio` |
-| `text`      | string           | `type` 为 `text` 时必填      | 描述要生成的画面。多段文本按换行拼接                   | 非空提示词，最多 400,000 字符。首尾帧任务可省略整个文本项                                                                                               |
-| `image_url` | object 或 string | `type` 为 `image_url` 时必填 | 一张图片                                               | 含 `url` 字段的对象，或直接传 Base64 字符串                                                                                                                 |
-| `audio_url` | object 或 string | `type` 为 `audio_url` 时必填 | 一段音频                                               | 含 `url` 字段的对象，或直接传 Base64 字符串                                                                                                                 |
-| `url`       | string           | 使用对象写法时必填           | 位于 `image_url` 或 `audio_url` 对象内                 | 纯 Base64 或带 `data:<MIME>;base64,` 前缀的 Base64                                                                                                             |
+#### Content items
 
-#### `parameters` 中的字段
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `type` | string | Yes | `text`, `image_url` or `audio_url`. Put the payload in the field with the same name. |
+| `role` | string | No | Images accept `first_frame`, `last_frame`, `reference_image` (default) or `background_image`. Audio defaults to `reference_audio`. Omit for text. |
+| `text` | string | For `text` | A nonempty prompt of up to 400,000 characters. Multiple segments are joined with newlines. You may omit the text item when supplying both keyframes. |
+| `image_url` | object or string | For `image_url` | A Base64 image string or an object containing a `url` field. |
+| `audio_url` | object or string | For `audio_url` | A Base64 audio string or an object containing a `url` field. |
+| `url` | string | For object payloads | Base64 data inside `image_url` or `audio_url`, optionally prefixed with `data:<MIME>;base64,`. |
 
-以下字段均可选。普通两阶段指 `ti2vid_two_stages`，参考两阶段指 `msr_two_stages`。
+#### Advanced parameters
 
-| 字段                       | 类型             | 说明                                                                             | 取值或默认值                                                |
-| -------------------------- | ---------------- | -------------------------------------------------------------------------------- | ----------------------------------------------------------- |
-| `preprocess_prompt`        | boolean          | 是否预处理提示词。要同时跳过参考图背景识别，顶层 `background_image` 传 `skipped` | 默认 `true`                                                 |
-| `enhance_prompt`           | boolean          | 是否启用模型内提示词增强，适用于普通两阶段、参考两阶段和 `dfr_msr`               | 默认 `false`                                                |
-| `negative_prompt`          | string           | 普通两阶段和参考两阶段的反向提示词                                               | 默认使用工作流预设                                          |
-| `num_inference_steps`      | integer          | 普通两阶段和参考两阶段的第一阶段采样步数                                         | 默认 30                                                     |
-| `video_cfg`                | number           | 视频 CFG 引导强度                                                                | 普通两阶段和参考两阶段默认均为 3                            |
-| `audio_cfg`                | number           | 音频 CFG 引导强度                                                                | 普通两阶段和参考两阶段默认均为 7                            |
-| `video_stg`                | number           | 视频 STG 引导强度                                                                | 普通两阶段默认 1，参考两阶段默认 0                          |
-| `audio_stg`                | number           | 音频 STG 引导强度                                                                | 普通两阶段默认 1，参考两阶段默认 0                          |
-| `video_rescale`            | number           | 视频引导重缩放系数                                                               | 普通两阶段默认 0.7，参考两阶段默认 0                        |
-| `audio_rescale`            | number           | 音频引导重缩放系数                                                               | 普通两阶段默认 0.7，参考两阶段默认 0                        |
-| `last_image_strength`      | number           | 首尾帧生成的尾帧约束强度                                                         | 0～1，默认 0.7                                              |
-| `reference_frames`         | integer          | 两个参考工作流的参考帧数                                                         | 25 或 33，默认 33                                           |
-| `reference_strength` | number | 两个参考工作流的图片参考强度 | 固定为 1，传入其他数值仍按 1 处理 |
-| `audio_reference_strength` | number           | 音频参考强度                                                                     | 0～1，默认 1                                                |
-| `msr_stage_2` | number 或 `null` | `dfr_msr` 第二阶段参考控制 | 0 关闭，正值启用全强度图片参考并按该值缩放音频参考强度。范围 0～1，省略或传 `null` 时使用服务端配置，默认 0 |
-| `spatial_upscalings`       | integer          | 空间放大轮数                                                                     | `dfr_high_quality` 取 1（默认）或 2，`dfr_msr` 固定为 1     |
-| `temporal_upscalings`      | integer          | 时间放大轮数，每轮使输出帧率翻倍                                                 | `dfr_high_quality` 取 0（默认）、1 或 2，`dfr_msr` 固定为 0 |
+All fields in `parameters` are optional. The two-stage workflows are `ti2vid_two_stages` (standard) and `msr_two_stages` (reference).
 
-### 首帧生成（Base64 图片）
+| Field | Type | Purpose | Values and defaults |
+| --- | --- | --- | --- |
+| `preprocess_prompt` | boolean | Preprocess the prompt. To also skip background detection, set top-level `background_image` to `skipped`. | `true` |
+| `enhance_prompt` | boolean | Enable in-model enhancement for both two-stage workflows and `dfr_msr`. | `false` |
+| `negative_prompt` | string | Negative prompt for both two-stage workflows | Workflow preset |
+| `num_inference_steps` | integer | First-stage sampling steps for both two-stage workflows | 30 |
+| `video_cfg` | number | Video CFG guidance strength | 3 for both two-stage workflows |
+| `audio_cfg` | number | Audio CFG guidance strength | 7 for both two-stage workflows |
+| `video_stg` | number | Video STG guidance strength | Standard 1, reference 0 |
+| `audio_stg` | number | Audio STG guidance strength | Standard 1, reference 0 |
+| `video_rescale` | number | Video guidance rescaling | Standard 0.7, reference 0 |
+| `audio_rescale` | number | Audio guidance rescaling | Standard 0.7, reference 0 |
+| `last_image_strength` | number | Influence of the last frame in a two-keyframe request | 0 to 1, default 0.7 |
+| `reference_frames` | integer | Reference frame count for either reference workflow | 25 or 33, default 33 |
+| `reference_strength` | number | Image reference strength for either reference workflow | Fixed at 1. Other values are treated as 1. |
+| `audio_reference_strength` | number | Audio reference strength | 0 to 1, default 1 |
+| `msr_stage_2` | number or `null` | Second-stage reference control for `dfr_msr`. Zero disables references. A positive value enables full-strength image references and scales audio reference strength. | 0 to 1. Omit or pass `null` to use the server setting, which defaults to 0. |
+| `spatial_upscalings` | integer | Spatial upscaling passes | `dfr_high_quality` accepts 1 (default) or 2. `dfr_msr` uses 1. |
+| `temporal_upscalings` | integer | Temporal upscaling passes. Each pass doubles output frame rate. | `dfr_high_quality` accepts 0 (default), 1 or 2. `dfr_msr` uses 0. |
 
-读取本地 `first.jpg`，并将图片的 Base64 编码写入请求体。
+### Generate from a first frame
 
-```Bash
+This example reads `first.jpg` and sends the image as Base64.
+
+```bash
 IMAGE_BASE64=$(base64 < first.jpg | tr -d '\r\n')
 curl --location "${BASE_URL}/api/v3/contents/generations/tasks" \
   -H 'Content-Type: application/json' --data-binary @- <<JSON
 {
   "model": "phan-m1",
   "content": [
-    {"type": "text", "text": "帆船缓缓驶离码头。"},
+    {"type": "text", "text": "A sailboat slowly leaves the dock."},
     {"type": "image_url", "role": "first_frame", "image_url": {"url": "data:image/jpeg;base64,${IMAGE_BASE64}"}}
   ]
 }
 JSON
 ```
 
-### 文本生成视频
+### Generate from text
 
-```Bash
+```bash
 curl --location "${BASE_URL}/api/v3/contents/generations/tasks" \
   -H 'Content-Type: application/json' \
   --data-binary '{
     "model": "phan-m1",
-    "content": [{"type": "text", "text": "两只猫穿过草地，镜头缓慢跟随。"}],
+    "content": [{"type": "text", "text": "The camera slowly follows two cats across a meadow."}],
     "resolution": "720p", "ratio": "16:9", "duration": 5
   }'
 ```
 
-### 多主体参考生成（图片和音频）
+### Generate with subject and audio references
 
-示例读取本地的 `person.jpg` 和 `voice.wav`，将第一段参考音频绑定到第一张主体图。
+This example reads `person.jpg` and `voice.wav` and pairs the first audio clip with the first subject image.
 
-```Bash
+```bash
 IMAGE_BASE64=$(base64 < person.jpg | tr -d '\r\n')
 AUDIO_BASE64=$(base64 < voice.wav | tr -d '\r\n')
 curl --location "${BASE_URL}/api/v3/contents/generations/tasks" \
@@ -142,7 +138,7 @@ curl --location "${BASE_URL}/api/v3/contents/generations/tasks" \
 {
   "model": "phan-m1", "workflow": "dfr_msr",
   "content": [
-    {"type": "text", "text": "Image1 中的人面向镜头，用 Audio1 的声音打招呼。"},
+    {"type": "text", "text": "The person in Image1 faces the camera and says hello in the voice from Audio1."},
     {"type": "image_url", "role": "reference_image", "image_url": "data:image/jpeg;base64,${IMAGE_BASE64}"},
     {"type": "audio_url", "role": "reference_audio", "audio_url": "data:audio/wav;base64,${AUDIO_BASE64}"}
   ],
@@ -151,11 +147,11 @@ curl --location "${BASE_URL}/api/v3/contents/generations/tasks" \
 JSON
 ```
 
-### 成功响应
+### Successful submission
 
-文本示例返回 HTTP 200。
+The text example returns HTTP 200.
 
-```JSON
+```json
 {
   "success": true,
   "task_id": "vid_0123456789abcdef01234567",
@@ -168,92 +164,78 @@ JSON
 }
 ```
 
-| 字段            | 类型             | 说明                                                                         |
-| --------------- | ---------------- | ---------------------------------------------------------------------------- |
-| `success`       | boolean          | 受理成功时为 `true`                                                          |
-| `task_id`       | string           | 任务 ID，用于查询状态和结果                                                  |
-| `id`            | string           | 与 `task_id` 相同                                                            |
-| `model`         | string           | 模型标识 `phan-m1`                                                     |
-| `workflow`      | string           | 实际选中的工作流                                                             |
-| `workflow_type` | string           | `T2V`（文本）、`I2V`（首帧）、`FLI`（首尾帧）、`MSR_V1` 或 `MSR`（参考生成） |
-| `resolution`    | string           | 请求的目标短边                                                               |
-| `ratio`         | string           | 请求的宽高比                                                                 |
-| `dimensions`    | string 或 `null` | 实际宽x高。首帧或首尾帧任务在素材处理完成前为 `null`                         |
-| `duration`      | integer          | 接受的视频时长，单位为秒                                                     |
-| `msr_version`   | string           | 仅参考生成受理时返回，`v1` 对应 `MSR_V1`，`v2` 对应 `MSR`                    |
-| `message`       | string           | 查询任务的提示信息                                                           |
-| `warnings`      | string 数组      | 有警告时返回，例如多余参考素材被截断                                         |
+| Field | Type | Description |
+| --- | --- | --- |
+| `success` | boolean | `true` when the service accepts the task |
+| `task_id` | string | ID to poll for status and results |
+| `id` | string | Alias of `task_id` |
+| `model` | string | Model ID, `phan-m1` |
+| `workflow` | string | Selected workflow |
+| `workflow_type` | string | `T2V` for text, `I2V` for a first frame, `FLI` for both keyframes, `MSR_V1` or `MSR` for references |
+| `resolution` | string | Requested short side |
+| `ratio` | string | Requested aspect ratio |
+| `dimensions` | string or `null` | Actual width × height. For keyframes, remains `null` until media processing finishes. |
+| `duration` | integer | Accepted duration in seconds |
+| `msr_version` | string | Present for reference tasks only. `v1` maps to `MSR_V1` and `v2` to `MSR`. |
+| `message` | string | Polling instructions |
+| `warnings` | array of strings | Optional warnings, for example when excess reference inputs were dropped |
 
-### 异常响应
+### Submission errors
 
-参数错误返回 HTTP 400。以下是首帧请求传入固定宽高比时的响应。
+Invalid parameters return HTTP 400. A first frame with a fixed aspect ratio produces the following response.
 
-```JSON
+```json
 {"error": "first_frame requires ratio=adaptive"}
 ```
 
-| 字段    | 类型   | 说明                          |
-| ------- | ------ | ----------------------------- |
-| `error` | string | HTTP 400 时返回的参数错误详情 |
+| HTTP status | Meaning |
+| --- | --- |
+| 400 | Invalid request format, field value or media combination. The `error` string explains the problem. |
+| 413 | Request body exceeds 32 MiB. |
+| 500 | Server processing failed. |
+| 502 | Communication failed during submission. The task may already exist. Resubmitting can create duplicates. |
+| 503 | Workflow unavailable or database temporarily busy. |
 
-| HTTP 状态 | 说明                                                         |
-| --------- | ------------------------------------------------------------ |
-| 400       | 请求格式、字段值或素材组合无效，`error` 为错误详情           |
-| 413       | 请求体超过 32 MiB                                            |
-| 500       | 服务端处理失败                                               |
-| 502       | 提交过程中通信中断。任务可能已受理，重复提交可能创建多个任务 |
-| 503 | 工作流暂不可用，或数据库暂时繁忙 |
+If acquiring a database connection, waiting for a lock or running SQL times out during submission or polling, the API returns HTTP 503 with `error.code` set to `database_timeout`. Retry later. A timeout alone does not establish whether an existing task failed.
 
-提交或查询任务时，如果等待数据库连接、锁或 SQL 执行超时，接口返回 HTTP 503，`error.code` 为 `database_timeout`。请稍后重试。该响应表示本次请求未能正常完成，不能据此判断已有任务是否失败。
+## Check task status and results
 
-## 查询任务状态和结果
-
-### 接口说明
-
-使用提交响应中的 `task_id` 查询进度、失败原因或下载地址。
-
-```Plain
+```text
 GET /api/v3/contents/generations/tasks/{task_id}
 ```
 
-任务默认从创建时起保留 24 小时。请求归档默认开启，删除任务不会立即清除已归档的输入。数据范围和关闭方法见[环境变量说明](env.md)。
+Set `TASK_ID` to the `task_id` from the submission response.
 
-需要记录提示词改写时，客户端在提交任务的 POST 请求头 `X-Phanmovie-Prompt-Trace` 中发送自行生成的随机值，查询该任务时携带同一请求头。改写结束后，响应的 `metadata.prompt_preprocess` 包含 `enhanced_prompt` 和布尔值 `enhancement_fallback`。回退到原提示词时，后者为 `true`，改写文本为 `null`。常规轮询以及改写尚未完成时的响应省略该对象。
-
-### 请求示例
-
-```Bash
+```bash
 curl --location "${BASE_URL}/api/v3/contents/generations/tasks/${TASK_ID}"
 ```
 
-将 `TASK_ID` 替换为提交响应中的 `task_id`。
+Tasks expire 24 hours after creation by default. Request archiving is enabled by default and archived inputs expire independently of the task. See [retention and archive settings](env.md#service-settings).
 
-### 状态流转
+To trace a prompt rewrite, generate a random value and send it in `X-Phanmovie-Prompt-Trace` on both submission and subsequent polls. After rewriting, `metadata.prompt_preprocess` contains `enhanced_prompt` and a boolean `enhancement_fallback`. If the service falls back to the original prompt, the flag is `true` and `enhanced_prompt` is `null`. The object is omitted during ordinary polling and while rewriting is incomplete.
 
-- `queued -> running -> succeeded`
+### Task lifecycle
 
-- `queued -> running -> failed`
+A queued task can start running or fail before execution. Running tasks finish with `succeeded` or `failed`.
 
-- `queued -> failed`
+| Phase | `status` | `metadata.stage` |
+| --- | --- | --- |
+| Accepted, awaiting preprocessing or preparing media | `queued` | `processing_queued` |
+| Calling the prompt enhancement service | `queued` | `preprocessing` |
+| Ready for GPU execution | `queued` | `queued` |
+| Execution started, detailed stage pending | `running` | `stage_0` |
+| First generation stage | `running` | `stage_1` |
+| Second generation stage | `running` | `stage_2` |
+| Decoding audio and video | `running` | `decode` |
+| Validating the output MP4 | `running` | `validating` |
+| Video ready for download | `succeeded` | `succeeded` |
+| Task failed, see `error` | `failed` | `failed` |
 
-| 任务所处阶段 | `status` | `metadata.stage` |
-|---|---|---|
-| 已受理，等待预处理或正在准备素材 | `queued` | `processing_queued` |
-| 正在调用提示词增强接口 | `queued` | `preprocessing` |
-| 预处理完成，等待 GPU 执行 | `queued` | `queued` |
-| 已开始执行，尚未上报细分阶段 | `running` | `stage_0` |
-| 第一阶段生成 | `running` | `stage_1` |
-| 第二阶段生成 | `running` | `stage_2` |
-| 音视频解码 | `running` | `decode` |
-| 校验输出的 MP4 | `running` | `validating` |
-| 任务成功，可下载视频 | `succeeded` | `succeeded` |
-| 任务失败，可读取 `error` | `failed` | `failed` |
+### Completed task
 
-### 任务执行成功
+A successful query returns HTTP 200.
 
-HTTP 200。
-
-```JSON
+```json
 {
   "id": "vid_0123456789abcdef01234567",
   "model": "phan-m1", "status": "succeeded", "progress": 100, "framespersecond": 24,
@@ -267,11 +249,11 @@ HTTP 200。
 }
 ```
 
-### 任务执行失败
+### Failed task
 
-查询已受理的失败任务仍返回 HTTP 200。例如，首帧图片的宽高比超出支持范围时，响应包含以下字段。
+A query for an accepted task that failed also returns HTTP 200. The following excerpt shows a first frame with an unsupported aspect ratio.
 
-```JSON
+```json
 {
   "id": "vid_0123456789abcdef01234567",
   "status": "failed",
@@ -281,7 +263,7 @@ HTTP 200。
 }
 ```
 
-GPU 显存不足时，`status` 和 `metadata.stage` 均为 `failed`。客户端可通过 `error.code` 识别此类失败，提示用户降低分辨率、缩短视频时长或减少参考图数量后重新提交。查询接口返回以下 `error` 对象，异常堆栈和显存用量仅保留在服务端。
+When GPU memory runs out, both `status` and `metadata.stage` are `failed`. Check `error.code` and ask the user to reduce resolution, duration or the number of reference images before resubmitting. The response includes the following `error` object. Stack traces and memory usage remain on the server.
 
 ```json
 {
@@ -290,68 +272,60 @@ GPU 显存不足时，`status` 和 `metadata.stage` 均为 `failed`。客户端�
 }
 ```
 
-### 任务不存在或已清理
+### Missing or expired task
 
-HTTP 404。
+The service returns HTTP 404.
 
-```JSON
+```json
 {"error": "Task ID vid_0123456789abcdef01234567 not found"}
 ```
 
-### 响应字段
+### Response fields
 
-| 字段                | 类型             | 说明                                                           |
-| ------------------- | ---------------- | -------------------------------------------------------------- |
-| `id`                | string           | 任务 ID                                                        |
-| `model`             | string           | 模型标识                                                       |
-| `status`            | string           | `queued`、`running`、`succeeded`、`failed`                     |
-| `progress`          | integer          | 进度，范围 0～100。是否成功以 `status` 为准                    |
-| `framespersecond`   | integer          | 视频的目标播放帧率，所有阶段均返回。默认 24，DFR 每轮时间倍帧将播放帧率翻倍 |
-| `metadata`          | object           | 包含工作流、输入类型、分辨率、比例、实际尺寸和时长             |
-| `metadata.stage`    | string           | 当前处理阶段，取值见上方状态流转表                             |
-| `content.video_url` | string           | 成功时返回的 MP4 绝对下载地址                                  |
-| `url`               | string           | 成功时返回，与 `content.video_url` 相同                        |
-| `usage`             | object           | 成功时返回，`completion_tokens` 和 `total_tokens` 均为占位值 1 |
-| `error.code`        | string           | 任务失败时返回的错误码                                         |
-| `error.message`     | string           | 任务失败时返回的错误详情                                       |
+| Field | Type | Description |
+| --- | --- | --- |
+| `id` | string | Task ID |
+| `model` | string | Model ID |
+| `status` | string | `queued`, `running`, `succeeded` or `failed` |
+| `progress` | integer | Progress from 0 to 100. Use `status` to determine success. |
+| `framespersecond` | integer | Target playback rate, present at all stages. Defaults to 24. Each DFR temporal upscaling pass doubles it. |
+| `metadata` | object | Workflow, input type, resolution, ratio, actual dimensions and duration |
+| `metadata.stage` | string | Current [processing stage](#task-lifecycle) |
+| `content.video_url` | string | Absolute MP4 download URL on success |
+| `url` | string | Alias of `content.video_url` on success |
+| `usage` | object | Returned on success. Both `completion_tokens` and `total_tokens` are placeholders set to 1. |
+| `error.code` | string | Error code on failure |
+| `error.message` | string | Failure details |
 
-## 下载生成的视频
+## Download a video
 
-```Plain
+```text
 GET /download/output/{task_id}.mp4
 ```
 
-将 `VIDEO_URL` 设为查询响应中的完整 `content.video_url`。在视频保留期内，持有该链接的人可以直接下载 MP4。
+Set `VIDEO_URL` to the full `content.video_url` returned by the status query. By default, anyone with the link can download the MP4 while it is retained.
 
-```Bash
+```bash
 curl --fail "${VIDEO_URL}" --output result.mp4
 ```
 
-**下载约束**
+- A full download returns HTTP 200 with content type `video/mp4`.
+- A valid `Range` request returns HTTP 206.
+- Unfinished or failed tasks, expired tasks and missing files return HTTP 404.
 
-- 完整下载返回 HTTP 200，文件类型为 `video/mp4`。
+## List workflows and defaults
 
-- 有效的 `Range` 请求返回 HTTP 206。
-
-- 任务未成功、已清理或文件不存在时返回 HTTP 404。
-
-## 查询工作流和默认参数
-
-```Plain
+```text
 GET /api/v3/contents/generations/config
 ```
 
-### 请求示例
-
-```Bash
+```bash
 curl --location "${BASE_URL}/api/v3/contents/generations/config"
 ```
 
-### 成功响应
+The following excerpt shows workflow fields in an HTTP 200 response.
 
-HTTP 200。以下为工作流相关字段节选。
-
-```JSON
+```json
 {
   "model": "phan-m1",
   "console_reference_workflow": "dfr_msr",
@@ -360,30 +334,30 @@ HTTP 200。以下为工作流相关字段节选。
 }
 ```
 
-| 字段                         | 类型   | 说明                                                                |
-| ---------------------------- | ------ | ------------------------------------------------------------------- |
-| `model`                      | string | 模型标识                                                            |
-| `data`                       | array  | 已注册工作流，每项包含 `id` 和 `display_name`                       |
-| `console_reference_workflow` | string | 省略 `workflow` 时使用的参考工作流，默认 `dfr_msr`                  |
-| `console_workflows`          | array  | 控制台可选工作流名称                                                |
-| `first_frame_workflows`      | array  | 支持首帧输入的工作流名称                                            |
-| `last_frame_workflows`       | array  | 支持首尾帧输入的工作流名称                                          |
-| `console_advanced_defaults`  | object | 按工作流名称索引的高级参数预设                                      |
-| `dimensions`                 | object | 按分辨率和比例索引的 [宽, 高]，如 `720p` 的 `16:9` 对应 [1280, 704] |
+| Field | Type | Description |
+| --- | --- | --- |
+| `model` | string | Model ID |
+| `data` | array | Registered workflows, each with `id` and `display_name` |
+| `console_reference_workflow` | string | Reference workflow used when `workflow` is omitted. Defaults to `dfr_msr`. |
+| `console_workflows` | array | Workflow names available in the console |
+| `first_frame_workflows` | array | Workflows that accept a first frame |
+| `last_frame_workflows` | array | Workflows that accept both keyframes |
+| `console_advanced_defaults` | object | Advanced parameter presets by workflow name |
+| `dimensions` | object | Width and height indexed by resolution and aspect ratio. For example, `720p` at `16:9` maps to `[1280, 704]`. |
 
-## 健康检查
+## Check service health
 
-```Plain
+```text
 GET /health
 ```
 
-```Bash
+```bash
 curl --location "${BASE_URL}/health"
 ```
 
-服务可响应时返回 HTTP 200，`workflows` 列出已注册工作流。
+A responsive service returns HTTP 200 and lists registered workflows in `workflows`.
 
-```JSON
+```json
 {
   "status": "ok",
   "deployment_mode": "native",

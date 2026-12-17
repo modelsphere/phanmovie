@@ -1,4 +1,4 @@
-# Overlay for charts/phanmovie. The qwen4 Service is in the same namespace.
+# Overlay for modelsphere/phanmovie. The qwen4 Service is in the same namespace.
 server:
   enhancerEnv:
     PHANMOVIE_ENHANCER_PRIMARY_BASE_URL: {value: "http://qwen4:8050/v1"}

@@ -122,3 +122,23 @@ def test_qwen4_sglang_chart(scaling):
     else:
         assert docs["Deployment"]["spec"]["replicas"] == 1
         assert "LLMScaler" not in docs and "ServiceMonitor" not in docs
+
+
+def test_qwen4_client_matches_the_sglang_release():
+    from app.config import Settings
+    from phanmovie_service.preprocess import config_from_settings
+
+    values = yaml.safe_load((CONFIG / "client.yaml").read_text())
+    model = yaml.safe_load((CONFIG / "sglang.yaml").read_text())
+    assert set(values) == {"server"}
+    env = {key: spec["value"] for key, spec in values["server"]["enhancerEnv"].items()}
+    assert env["PHANMOVIE_ENHANCER_TIMEOUT_S"] == "60"
+    assert env["PHANMOVIE_ENHANCER_PRIMARY_TIMEOUT_S"] == "60"
+    cfg = config_from_settings(Settings(
+        enhancer_primary_base_url=env["PHANMOVIE_ENHANCER_PRIMARY_BASE_URL"],
+        enhancer_primary_model=env["PHANMOVIE_ENHANCER_PRIMARY_MODEL"],
+    ))
+    assert cfg.configured and env["PHANMOVIE_ENHANCER_EXTERNAL_FIRST"] == "false"
+    candidate = next(cfg.candidates())
+    assert candidate.model == model["model"]["name"]
+    assert candidate.chat_url == f'http://qwen4:{model["service"]["port"]}/v1/chat/completions'

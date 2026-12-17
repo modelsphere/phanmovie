@@ -14,6 +14,7 @@ dist/
 *.egg-info/
 
 # Local configuration and credentials
+.phanmovie/
 .env
 .env.*
 *.env
@@ -51,6 +52,5 @@ outputs/
 _scratch/
 _request_archive/
 _uploads/
-_request_archive/
 _prompts/
 tests/*-outputs/

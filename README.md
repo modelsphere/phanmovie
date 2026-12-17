@@ -1,25 +1,71 @@
 # Phanmovie
 
-**Phai-M1** 是基于 **LTX-2.5** 进行后训练的视频生成模型。
+**[Phai-M1](https://modelscope.cn/models/PhaiModelLab/Phai-M1) is a video generation model post-trained on LTX-2.5.**
 
-Phanmovie 为 Phai-M1 提供异步视频生成 API。客户端提交文字、首尾帧或参考素材后，即可用任务 ID 查询进度并下载带音轨的 MP4。
+Phanmovie exposes an asynchronous API for Phai-M1. Submit a prompt, keyframes or reference media, then poll the task ID to download an MP4 with audio.
 
-图片和音频只接受 Base64。若素材来自远程链接，请由调用方或前置节点下载并编码后再提交。服务端不会下载输入素材。
+**Images and audio must be Base64-encoded.** If your inputs come from URLs, download and encode them in the client or upstream gateway. Phanmovie rejects remote media URLs.
 
-| 输入 | 工作流 | 用途 |
-|---|---|---|
-| 文字、首帧或首尾帧 | `ti2vid_two_stages` | 默认两阶段生成 |
-| 文字或首帧 | `dfr_high_quality` | 支持空间和时间放大 |
-| 主体参考图、背景图、可选音频 | `dfr_msr` | 默认多主体参考生成 |
-| 主体参考图、背景图、可选音频 | `msr_two_stages` | 两阶段多主体参考生成 |
+| Input | Workflow | Use |
+| --- | --- | --- |
+| Text, first frame, or first and last frames | `ti2vid_two_stages` | Default two-stage generation |
+| Text or first frame | `dfr_high_quality` | DFR with spatial and temporal upscaling |
+| Subject or background images, optional audio | `dfr_msr` | Default multi-subject reference generation |
+| Subject or background images, optional audio | `msr_two_stages` | Two-stage multi-subject reference generation |
 
-[API 与请求示例](api.md) · [权重和环境变量](env.md) · [架构与数据生命周期](structure.md) · [Kubernetes 部署](charts/phanmovie/README.md)
+[API reference and examples](api.md) · [Model files and environment variables](env.md) · [Architecture and data lifecycle](structure.md) · [Helm chart](https://github.com/modelsphere/helm-charts/tree/main/charts/phanmovie)
 
-Kubernetes 部署可按需开启[视频池自动扩缩容与网关路由](charts/phanmovie/README.md#视频池自动扩缩容)，也可单独部署 [Qwen4 提示词增强服务](deploy/qwen4/README.md)。这些功能默认关闭。
+## Single-host quick start
 
-## 先在 CPU 上验证接口
+Use a Linux host with two NVIDIA GPUs, GPU support in Docker Engine, Docker Compose v2 with `up --wait` support, and OpenSSL. Download [Phai-M1](https://modelscope.cn/models/PhaiModelLab/Phai-M1) and arrange the files for `ti2vid_two_stages` as shown in the [model file list](env.md#model-files). The startup script checks file paths and sizes. It does not download weights.
 
-需要 Python 3.11 或更高版本。以下命令从仓库根目录运行。测试使用临时文件、模拟推理和本地 HTTP 服务，无需模型权重。
+Run these commands from the repository root. The defaults use GPUs 0 and 1 and read weights directly from the specified directory.
+
+```bash
+PHANMOVIE_MODELS_DIR=/mnt/models ./deploy/standalone.sh up
+curl -fsS http://127.0.0.1:8080/api/v3/contents/generations/config
+```
+
+The script builds missing application images, creates a Docker bridge network, a persistent PostgreSQL volume and random credentials, then starts one two-GPU pool and the Router. The first build needs access to the base images and Python packages. For offline use, [preload the three application images and PostgreSQL](deploy/README.md#choosing-images).
+
+```bash
+./deploy/standalone.sh ps
+./deploy/standalone.sh logs
+./deploy/standalone.sh down
+```
+
+`down` preserves the database volume, output directory and credentials under `.phanmovie/`. Back up the credentials with the database and restrict access to both.
+
+## Kubernetes deployment
+
+The [Phanmovie chart](https://github.com/modelsphere/helm-charts/tree/main/charts/phanmovie) lives alongside MiniMax H3 in `modelsphere/helm-charts`. It starts four workflow pools with two GPUs each. For two GPUs total, follow the [single-pool example](https://github.com/modelsphere/helm-charts/tree/main/charts/phanmovie#install-a-single-pool) and save your values in `video.local.yaml`.
+
+- Prepare a shared read-write volume and make the model weights available to the GPU nodes. Set `models.root: "."` if the weights sit directly in the model mount.
+- The chart requires **CloudNativePG**. Configure `database.fromSecret` with the cluster, an existing login role and its password Secret. The defaults assume `middleware/cnpg`, role `phanmovie` and Secret `cnpg-rw`. Check that the Secret belongs to that role.
+- Helm creates a dedicated database by default and injects the connection URL and internal token. To use an existing CNPG database, set `database.fromSecret.database` before upgrading. The chart does not migrate data between databases. See the [database and upgrade instructions](https://github.com/modelsphere/helm-charts/tree/main/charts/phanmovie#database).
+- For a private registry, set `router.image.repository`, `server.image.repository` and `executor.image.repository`. Empty component tags use the chart's `appVersion`.
+
+With both repositories in the same parent directory, preview the resources and then install from the Phanmovie repository root. **Offline rendering omits the database Secret.** Use Helm with access to the target cluster for the install or upgrade.
+
+```bash
+helm template movie ../helm-charts/charts/phanmovie -n video -f video.local.yaml
+helm upgrade --install movie ../helm-charts/charts/phanmovie -n video --create-namespace -f video.local.yaml
+```
+
+Once the chart is published, you can also install it from the Helm repository. Check the available versions, Kubernetes context and image references first.
+
+```bash
+helm repo add modelsphere https://modelsphere.github.io/helm-charts
+helm repo update modelsphere
+helm search repo modelsphere/phanmovie --versions
+helm upgrade --install movie modelsphere/phanmovie --version 0.1.0 -n video --create-namespace -f video.local.yaml
+```
+
+[Pool autoscaling](https://github.com/modelsphere/helm-charts/tree/main/charts/phanmovie#autoscaling), [gateway routing](https://github.com/modelsphere/helm-charts/tree/main/charts/phanmovie#modelroute) and the separate [Qwen4 prompt enhancement service](deploy/qwen4/README.md) are optional and disabled by default.
+
+## CPU tests
+
+Run the following commands with Python 3.11 or later. These tests use temporary files, simulated inference and local HTTP servers. They require no model weights.
 
 ```bash
 python3 -m venv .venv
@@ -28,15 +74,15 @@ python -m pip install -e '.[test]'
 python -m pytest -q tests/test_router.py tests/test_v3.py tests/test_smoke_v3.py tests/test_model_check.py
 ```
 
-要运行完整回归，安装 Helm 和 [Executor 依赖](phanmovie_executor/requirements.txt)，将 `PHANMOVIE_TEST_DATABASE_URL` 指向专用 PostgreSQL 测试库，再执行 `python -m pytest -ra`。数据库测试会创建和移除独立 schema。缺少依赖时，部分测试会跳过。
+For the full suite, install Helm and the [Executor dependencies](phanmovie_executor/requirements.txt), set `PHANMOVIE_TEST_DATABASE_URL` to a dedicated PostgreSQL test database and run `python -m pytest -ra`. Database tests create and drop isolated schemas. Tests with missing dependencies may be skipped.
 
-## 在 Linux 上启动一个双卡工作流池
+## Docker with external PostgreSQL and host networking
 
-以下示例使用 Docker 主机网络，一台机器运行一组 Service、Executor 及可选 Router。准备好可供容器访问的 PostgreSQL 数据库、两张可用的 NVIDIA GPU、容器 GPU 运行环境、只读权重树和可写输出目录。按实际显存和目标分辨率选择硬件。仓库不分发模型、LoRA 或参考素材。
+This manual setup runs one Server, one Executor and an optional Router on a single machine. Prepare a PostgreSQL database accessible from the containers, two NVIDIA GPUs, a GPU container runtime, read-only weights and a writable output directory. Check GPU memory against the target resolution. Model weights, LoRAs and reference media are supplied separately.
 
-### 1. 检查模型并构建镜像
+### 1. Check the weights and build the images
 
-请在 ModelScope 查看 [PhaiModelLab/Phai-M1](https://modelscope.cn/models/PhaiModelLab/Phai-M1)，并按[模型清单](env.md#模型清单)准备分文件权重。下列命令假设模型树位于 `/mnt/models`。检查脚本只核对路径和非空文件，无法判断张量格式或权重兼容性。
+Use the [model file list](env.md#model-files) to arrange the files from [ModelScope](https://modelscope.cn/models/PhaiModelLab/Phai-M1). This example places the weights directly under `/mnt/models`. The check confirms that files exist and are nonempty. It cannot verify tensor formats or weight compatibility.
 
 ```bash
 export PHANMOVIE_MODELS_DIR=/mnt/models
@@ -46,9 +92,9 @@ python -m scripts.check_models --workflow ti2vid_two_stages
 ./phanmovie_router/build.sh
 ```
 
-Service 和 Router 使用 Python 3.12。Executor 基于 NVIDIA PyTorch 镜像，在独立虚拟环境安装匹配的 PyTorch、CUDA 和 NATTEN 依赖。构建时需能拉取基础镜像并访问对应的 Python 软件源。
+The Server and Router use Python 3.12. The Executor uses an NVIDIA PyTorch base image and a separate virtual environment with matching PyTorch, CUDA and NATTEN dependencies. The build needs access to the base images and Python package sources.
 
-### 2. 配置运行环境
+### 2. Configure the environment
 
 ```bash
 umask 077
@@ -60,9 +106,9 @@ export PHANMOVIE_DEVICES=0,1
 mkdir -p "$PHANMOVIE_SHARED_DIR"
 ```
 
-编辑 `cluster.env`，填写数据库连接 `PHANMOVIE_DATABASE_URL` 和随机生成的共享令牌 `PHANMOVIE_INTERNAL_TOKEN`。可用 `openssl rand -hex 32` 生成令牌。检查文件里的模型路径与挂载位置一致。Docker 的 env 文件要求填写实际值，避免在文件里引用其他变量。
+In `cluster.env`, set `PHANMOVIE_DATABASE_URL` and a shared `PHANMOVIE_INTERNAL_TOKEN`. Generate the token with `openssl rand -hex 32`. Check that the model paths match the container mounts. For the layout above, set `PHANMOVIE_MODEL_ROOT=/mnt/models` in `cluster.env`. Use literal values in Docker environment files because references to other variables will not expand.
 
-### 3. 启动并提交第一个任务
+### 3. Start the services and submit a task
 
 ```bash
 ./deploy/run.sh migrate
@@ -74,12 +120,12 @@ curl -fsS http://127.0.0.1:8080/api/v3/contents/generations/config
 python scripts/smoke_v3.py --url http://127.0.0.1:8080 --case t2v
 ```
 
-等待 Service 就绪后再发请求。冒烟脚本会提交任务、轮询并下载结果到 `outputs/api_v3_smoke/`。不启用 Router 时可将 `cluster.env` 中的 `PHANMOVIE_PROXY_HOPS` 设为 0，直接使用 Service 的 8000 端口。示例只启动一个工作流池，扩展其他池时请配置独立地址、容器名称和 GPU 资源，或使用 Helm Chart。
+Wait for the Server to become ready before submitting a task. The smoke test polls the task and saves the result under `outputs/api_v3_smoke/`. If you omit the Router, set `PHANMOVIE_PROXY_HOPS=0` in `cluster.env` and use the Server on port 8000. To add workflow pools, allocate separate addresses, container names and GPUs or deploy with Helm.
 
-## 数据与访问边界
+## Data and access controls
 
-- 本机示例使用回环地址。Router 与 Service 默认不做面向用户的 API 密钥校验。对外提供服务前，请在入口配置鉴权、下载权限、限流和反向代理，并限制素材下载的出站访问范围。
-- Executor 的内部令牌只用于服务间通信。数据库、令牌、输入素材、任务输出、日志及本地配置请留在受控环境。
-- 任务默认保留 24 小时。**请求归档默认开启**，提示词、改写结果和 Base64 解码后的原图按请求日期保留约 30 天。请限制归档目录的访问权限。若无需归档，在启动前设置 `PHANMOVIE_ARCHIVE_REQUESTS=false`。详见[配置说明](env.md)。
-- 启用提示词增强后，请求文本和相关图片可能发往自行配置的模型服务。
-- 源码、参考实现与模型权重的授权范围应分别核对。代码中的模型文件名用于说明所需格式，不代表随仓库提供这些文件。
+- The examples use loopback addresses. The Router and Server do not check client API keys by default. Before exposing them, configure authentication, download permissions, rate limits and a reverse proxy. Restrict outbound connections from containers.
+- The Executor token authenticates service-to-service calls. Restrict access to the database, tokens, inputs, generated files, logs and local configuration.
+- Tasks expire after 24 hours by default. **Request archiving is enabled by default.** The archive keeps prompts, rewrites and decoded source images for the current UTC day and the previous 30 days. Limit access to the archive directory. Set `PHANMOVIE_ARCHIVE_REQUESTS=false` before startup to stop creating archives. See [service settings](env.md#service-settings).
+- Prompt enhancement can send text and images to the model service you configure.
+- Check the licenses for the source code, reference implementations and model weights separately. Model filenames describe expected inputs. The repository does not include those files.

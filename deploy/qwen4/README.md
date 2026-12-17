@@ -1,17 +1,17 @@
-# 用 Qwen4 改写视频提示词
+# Prompt enhancement with Qwen4
 
-Qwen4 作为独立的 SGLang 服务运行。Phanmovie 的 Service 通过兼容 Chat Completions 的接口调用它。默认安装 Phanmovie 时不会部署 Qwen4，也不会配置增强服务。已有兼容服务时，可直接使用下文的客户端配置。
+Qwen4 runs as a separate SGLang service. The Phanmovie Server calls its Chat Completions compatible API. A default Phanmovie installation leaves prompt enhancement unconfigured. If you already have a compatible service, skip to [connecting Phanmovie](#3-connect-phanmovie).
 
-示例约定命名空间为 `video`，增强服务的 Helm release 为 `qwen4`，视频服务为 `movie`。所有命令从仓库根目录执行。先确认当前 Kubernetes 上下文、可用资源和模型使用权限。
+These examples use namespace `video`, SGLang release `qwen4` and Phanmovie release `movie`. Run commands from the repository root. Check the Kubernetes context, available resources and model permissions before deploying.
 
-## 1. 准备模型和镜像
+## 1. Prepare the model and image
 
-- [固定副本配置](sglang.yaml) 适配 [modelsphere/sglang 0.9.41](https://github.com/modelsphere/helm-charts/releases/tag/sglang-0.9.41)。示例申请同一节点的两张 GPU、128 GiB 内存和 16 GiB 临时存储，另设 16 GiB 共享内存。视频工作流的 GPU 另计。
-- 将完整的 `Qwen4-35B-A3B` 权重和分词器放在可调度节点的 `/data/models/Qwen4-35B-A3B` 下，或覆盖 `model.localPath` 并指定匹配的 `nodeSelector`。逐项核对 `model.safetensors.index.json` 引用的文件。启动前的 glob 检查只检查文件类型是否存在。
-- `registry.example.org/sglang:qwen4` 是占位符。准备支持 Qwen4 多模态输入、解析器及示例启动参数的 SGLang 镜像，将仓库名和已验证的标签分别写入环境变量 `QWEN_IMAGE_REPOSITORY` 和 `QWEN_IMAGE_TAG`。可在标签后附加镜像摘要。使用 A100 时需确认构建支持 SM80 的 QSA 解码。示例不在容器启动时改写 SGLang 源码，也不默认启用模型仓库的远程代码。
-- 此示例使用集群内的匿名 ClusterIP。按需用网络策略限制访问。只有在信任该服务时才接入请求文本和图片。
+- The [fixed replica configuration](sglang.yaml) targets [modelsphere/sglang 0.9.41](https://github.com/modelsphere/helm-charts/releases/tag/sglang-0.9.41). It requests two GPUs on one node, 128 GiB of RAM, 16 GiB of ephemeral storage and 16 GiB of shared memory. Video workflow pools need their own GPUs.
+- Place the full `Qwen4-35B-A3B` weights and tokenizer under `/data/models/Qwen4-35B-A3B` on eligible nodes. Alternatively, override `model.localPath` and set a matching `nodeSelector`. Verify every file listed in `model.safetensors.index.json`. The startup glob checks only confirm that matching file types exist.
+- Replace the placeholder `registry.example.org/sglang:qwen4` with a tested SGLang build that supports Qwen4 multimodal inputs, the parser and the example launch arguments. Set `QWEN_IMAGE_REPOSITORY` and `QWEN_IMAGE_TAG` separately. You may append a digest to the tag. For A100 GPUs, verify SM80 support for QSA decoding. The example leaves the SGLang source unchanged at startup and disables remote model code by default.
+- The example uses an unauthenticated ClusterIP service. Limit access with network policies as appropriate. Only send prompts and images to a service you trust.
 
-## 2. 先用固定副本验证
+## 2. Verify a fixed replica count
 
 ```bash
 helm repo add modelsphere https://modelsphere.github.io/helm-charts
@@ -31,31 +31,33 @@ helm upgrade --install qwen4 "$chart" -n video --create-namespace \
 kubectl -n video port-forward service/qwen4 8050:8050
 ```
 
-保留端口转发，在另一终端使用已安装 Phanmovie 依赖的 Python 环境执行以下命令。
+Keep port forwarding active. In a second terminal with the Phanmovie Python dependencies installed, run the smoke test.
 
 ```bash
 python scripts/smoke_qwen4.py --base-url http://127.0.0.1:8050 --model Qwen4-35B-A3B
 ```
 
-[验证脚本](../../scripts/smoke_qwen4.py) 检查模型列表、中文算术、合成图片中的蓝色圆形和 SGLang 的运行与等待请求指标。成功时会输出包含 `"metrics": "ok"` 的 JSON。它不读取用户素材，也不需要视频任务。
+The [test script](../../scripts/smoke_qwen4.py) checks the model list, an arithmetic question in Chinese, recognition of a blue circle in a synthetic image, and the SGLang running and queued request metrics. A successful run prints JSON containing `"metrics": "ok"`. It uses no user media or video tasks.
 
-## 3. 接入 Phanmovie
+## 3. Connect Phanmovie
 
-在[视频服务的配置](../../charts/phanmovie/README.md)后叠加 [client.yaml](client.yaml)。先检查渲染结果，再按现有发布流程升级。保留原有镜像、存储和其余覆盖文件。
+Apply [client.yaml](client.yaml) after your [Phanmovie values](https://github.com/modelsphere/helm-charts/tree/main/charts/phanmovie). Keep the existing image, storage, CloudNativePG and other overrides. The example uses the local chart in a sibling checkout. After publication, you can set `VIDEO_CHART=modelsphere/phanmovie`.
 
 ```bash
-helm template movie charts/phanmovie -n video -f video.local.yaml -f deploy/qwen4/client.yaml
+helm template movie "${VIDEO_CHART:-../helm-charts/charts/phanmovie}" -n video -f video.local.yaml -f deploy/qwen4/client.yaml
 ```
 
-该文件把 `http://qwen4:8050/v1` 和模型名传给各池的 Service，Executor 不接收这些变量。默认优先使用 Qwen4。若已配置其他增强端点，设置 `PHANMOVIE_ENHANCER_EXTERNAL_FIRST` 为字符串 `"true"` 可让 Qwen4 作为后备。所有增强器均失败时，服务沿用原提示词。
+Use this offline render only to inspect configuration. It omits the database Secret because Helm cannot read CloudNativePG credentials offline. For deployment, add `-f deploy/qwen4/client.yaml` to your usual cluster-connected `helm upgrade --install` command.
 
-Qwen4 直连请求和外部增强请求的读取超时均为 60 秒，分别由 `PHANMOVIE_ENHANCER_PRIMARY_TIMEOUT_S` 和 `PHANMOVIE_ENHANCER_TIMEOUT_S` 控制。切换到后备端点时，读取超时单独计算。使用需鉴权的端点时参照[配置说明](../../env.md)，将密钥放入 Secret，并通过 `valueFrom.secretKeyRef` 引用。
+The overlay passes `http://qwen4:8050/v1` and the model name only to the Server in each pool. By default, the Server tries Qwen4 first. To try other configured endpoints first and keep Qwen4 as a fallback, set `PHANMOVIE_ENHANCER_EXTERNAL_FIRST` to the string `"true"`. If all endpoints fail, the Server uses the original prompt.
 
-## 4. 可选的 Qwen4 扩缩容
+Direct Qwen4 calls and external calls each have a 60-second read timeout. Adjust them with `PHANMOVIE_ENHANCER_PRIMARY_TIMEOUT_S` and `PHANMOVIE_ENHANCER_TIMEOUT_S` respectively. Each fallback request has its own timeout. For authenticated endpoints, store the key in a Secret and reference it with `valueFrom.secretKeyRef`. See [prompt enhancement settings](../../env.md#optional-prompt-enhancement).
 
-这部分控制增强服务，和[视频池扩缩容](../../charts/phanmovie/README.md#视频池自动扩缩容)独立。先安装 Prometheus Operator、LLMScaler 控制器、JobSLORequirement CRD 和决策服务。检查 ServiceMonitor 的选择标签，确认 Prometheus 能采集每个 Pod 的 `sglang:num_queue_reqs` 和 `sglang:num_running_reqs`。可以先只在固定副本配置上加 `--set serviceMonitor.enabled=true` 完成采集验证。
+## 4. Optional Qwen4 autoscaling
 
-[scaling.yaml](scaling.yaml) 启用 ServiceMonitor 和 LLMScaler。[jobslo.yaml](jobslo.yaml) 按 Pod 去除张量并行 rank 的重复计数，再累加等待和运行中的请求。示例每副本目标深度为 2，范围为 1–2 个副本。使用其他 release 或命名空间时，一起修改服务地址、`serviceId`、策略名称、命名空间及查询中的 `app` 和 `namespace`。两个文件中的副本上下限应保持一致。
+Qwen4 scales independently of the [video pools](https://github.com/modelsphere/helm-charts/tree/main/charts/phanmovie#autoscaling). Install Prometheus Operator, the LLMScaler controller, the JobSLORequirement CRD and the decision service. Check ServiceMonitor selector labels and verify that Prometheus collects `sglang:num_queue_reqs` and `sglang:num_running_reqs` for each Pod. To check collection first, add `--set serviceMonitor.enabled=true` to the fixed replica configuration.
+
+[scaling.yaml](scaling.yaml) enables ServiceMonitor and LLMScaler. [jobslo.yaml](jobslo.yaml) removes duplicate tensor-parallel rank counts per Pod before summing queued and running requests. The example targets two requests per replica and allows one to two replicas. If you change the namespace or release, update the service address, `serviceId`, policy name, namespace and the `app` and `namespace` query labels. Keep the replica limits in both files consistent.
 
 ```bash
 kubectl diff -f deploy/qwen4/jobslo.yaml
@@ -68,4 +70,4 @@ helm upgrade qwen4 "$chart" -n video -f deploy/qwen4/sglang.yaml \
 kubectl -n video get deployment,llmscaler,jobslorequirement
 ```
 
-此处 `DECISION_URL` 为决策服务基址。策略单独由 kubectl 管理。回退时先按第 2 步恢复固定副本并确认服务就绪，再移除对应的 JobSLORequirement。单独卸载 SGLang release 会留下该策略。
+Set `DECISION_URL` to the decision service base URL. The JobSLORequirement is managed separately with kubectl and survives an SGLang uninstall. To roll back, restore the fixed replica configuration from step 2, wait for readiness and then remove the JobSLORequirement.
