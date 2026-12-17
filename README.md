@@ -41,11 +41,12 @@ The script builds missing application images, creates a Docker bridge network, a
 The [Phanmovie chart](https://github.com/modelsphere/helm-charts/tree/main/charts/phanmovie) lives alongside MiniMax H3 in `modelsphere/helm-charts`. It starts four workflow pools with two GPUs each. For two GPUs total, follow the [single-pool example](https://github.com/modelsphere/helm-charts/tree/main/charts/phanmovie#install-a-single-pool) and save your values in `video.local.yaml`.
 
 - Prepare a shared read-write volume and make the model weights available to the GPU nodes. Set `models.root: "."` if the weights sit directly in the model mount.
-- The chart requires **CloudNativePG**. Configure `database.fromSecret` with the cluster, an existing login role and its password Secret. The defaults assume `middleware/cnpg`, role `phanmovie` and Secret `cnpg-rw`. Check that the Secret belongs to that role.
-- Helm creates a dedicated database by default and injects the connection URL and internal token. To use an existing CNPG database, set `database.fromSecret.database` before upgrading. The chart does not migrate data between databases. See the [database and upgrade instructions](https://github.com/modelsphere/helm-charts/tree/main/charts/phanmovie#database).
+- The chart uses **CloudNativePG** by default. Check that the `cnpg-rw` Secret in `middleware` belongs to the `phanmovie` role, or set `database.fromSecret` to the matching credentials.
+- To connect to existing PostgreSQL, use `database.existingSecret` in the release namespace and set `database.existingSecretKey` if the URL key differs from `url`. A direct `database.url` takes precedence by default. Both options skip CNPG provisioning.
+- Helm injects the connection URL and internal token. When upgrading, keep the same database to retain tasks. See [database configuration and upgrades](https://github.com/modelsphere/helm-charts/tree/main/charts/phanmovie#database).
 - For a private registry, set `router.image.repository`, `server.image.repository` and `executor.image.repository`. Empty component tags use the chart's `appVersion`.
 
-With both repositories in the same parent directory, preview the resources and then install from the Phanmovie repository root. **Offline rendering omits the database Secret.** Use Helm with access to the target cluster for the install or upgrade.
+With both repositories in the same parent directory, preview the resources and then install from the Phanmovie repository root. With the default password lookup, offline rendering omits the database Secret. Use Helm with access to the target cluster for the install or upgrade.
 
 ```bash
 helm template movie ../helm-charts/charts/phanmovie -n video -f video.local.yaml

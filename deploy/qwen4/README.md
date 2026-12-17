@@ -41,13 +41,13 @@ The [test script](../../scripts/smoke_qwen4.py) checks the model list, an arithm
 
 ## 3. Connect Phanmovie
 
-Apply [client.yaml](client.yaml) after your [Phanmovie values](https://github.com/modelsphere/helm-charts/tree/main/charts/phanmovie). Keep the existing image, storage, CloudNativePG and other overrides. The example uses the local chart in a sibling checkout. After publication, you can set `VIDEO_CHART=modelsphere/phanmovie`.
+Apply [client.yaml](client.yaml) after your [Phanmovie values](https://github.com/modelsphere/helm-charts/tree/main/charts/phanmovie). Keep the existing image, storage, database and other overrides. The example uses the local chart in a sibling checkout. After publication, you can set `VIDEO_CHART=modelsphere/phanmovie`.
 
 ```bash
 helm template movie "${VIDEO_CHART:-../helm-charts/charts/phanmovie}" -n video -f video.local.yaml -f deploy/qwen4/client.yaml
 ```
 
-Use this offline render only to inspect configuration. It omits the database Secret because Helm cannot read CloudNativePG credentials offline. For deployment, add `-f deploy/qwen4/client.yaml` to your usual cluster-connected `helm upgrade --install` command.
+Use this offline render only to inspect configuration. With the default CloudNativePG settings, Helm cannot read the password offline and omits the database Secret. For deployment, add `-f deploy/qwen4/client.yaml` to your usual cluster-connected `helm upgrade --install` command.
 
 The overlay passes `http://qwen4:8050/v1` and the model name only to the Server in each pool. By default, the Server tries Qwen4 first. To try other configured endpoints first and keep Qwen4 as a fallback, set `PHANMOVIE_ENHANCER_EXTERNAL_FIRST` to the string `"true"`. If all endpoints fail, the Server uses the original prompt.
 

@@ -1,6 +1,6 @@
 # Single-host deployment and image releases
 
-Run commands from the Phanmovie repository root. [Docker Compose](compose.yaml) starts one `ti2vid_two_stages` pool. For multiple workflows, use the [Phanmovie Helm chart](https://github.com/modelsphere/helm-charts/tree/main/charts/phanmovie), which requires CloudNativePG.
+Run commands from the Phanmovie repository root. [Docker Compose](compose.yaml) starts one `ti2vid_two_stages` pool. For multiple workflows, use the [Phanmovie Helm chart](https://github.com/modelsphere/helm-charts/tree/main/charts/phanmovie), which defaults to CloudNativePG and also supports external PostgreSQL.
 
 ## Run PostgreSQL on its own
 
