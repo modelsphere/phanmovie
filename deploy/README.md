@@ -1,6 +1,38 @@
-# Single-host deployment and image releases
+# Deployment and image releases
 
-Run commands from the Phanmovie repository root. [Docker Compose](compose.yaml) starts one `ti2vid_two_stages` pool. For multiple workflows, use the [Phanmovie Helm chart](https://github.com/modelsphere/helm-charts/tree/main/charts/phanmovie), which defaults to CloudNativePG and also supports external PostgreSQL.
+Run commands from the Phanmovie repository root. [Docker Compose](compose.yaml) starts one `ti2vid_two_stages` pool. For Kubernetes, use the [Phanmovie Helm chart](https://github.com/modelsphere/helm-charts/tree/main/charts/phanmovie).
+
+## Kubernetes with standalone PostgreSQL
+
+With both repositories in the same parent directory, copy the
+[standalone example](https://github.com/modelsphere/helm-charts/blob/main/charts/phanmovie/examples/standalone.yaml)
+from the chart repository. Edit the copy for your cluster.
+
+```bash
+cp -n ../helm-charts/charts/phanmovie/examples/standalone.yaml video.local.yaml
+```
+
+The example sets `database.standalone.enabled: true`. Helm creates PostgreSQL,
+random credentials and a persistent volume. If your default StorageClass cannot
+provision both volumes, set `database.standalone.storageClass` for the database
+(ReadWriteOnce) and `sharedStorage.storageClass` for the output files (ReadWriteMany).
+
+Place [the required files](../env.md#model-files) directly under the model directory,
+including the Phai-M1 transformer specified by `PHANMOVIE_TRANSFORMER`. Set `executor.nodeSelector`
+if only some GPU nodes have those files. Follow the [Helm install command](../README.md#kubernetes-deployment).
+With the above values, you can test through a local connection.
+
+```bash
+kubectl -n video port-forward svc/movie-router 8080:8080
+```
+
+In a second terminal, run `python scripts/smoke_v3.py --url http://127.0.0.1:8080 --case t2v --duration 2`.
+
+If you have an existing database, replace the `database` section with
+`database: {existingSecret: video-postgres, existingSecretKey: url}`. Keep the
+Secret in the release namespace and supply the complete connection URL. For
+CloudNativePG, use the [chart defaults or a password Secret](https://github.com/modelsphere/helm-charts/tree/main/charts/phanmovie#cloudnativepg-defaults).
+Changing the source does not transfer any tasks.
 
 ## Run PostgreSQL on its own
 

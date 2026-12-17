@@ -31,7 +31,7 @@ python -m scripts.check_models --workflow dfr_high_quality --temporal
 
 ## Service settings
 
-For **Helm**, [database settings](https://github.com/modelsphere/helm-charts/tree/main/charts/phanmovie#database) select a direct `database.url`, then `database.existingSecret` with `database.existingSecretKey` (default `url`), then `database.fromSecret` (CloudNativePG by default). Prefer an existing Secret for external PostgreSQL credentials. Helm injects the connection URL and generates a shared token that it reuses on upgrades. Set `runtime.existingSecret` to manage the token yourself. Keep the same database on upgrade to preserve tasks.
+For **Helm**, [database settings](https://github.com/modelsphere/helm-charts/tree/main/charts/phanmovie#database) support `database.standalone.enabled: true` for a new PostgreSQL instance. With standalone mode disabled and `database.create: true`, Helm selects a direct `database.url`, then `database.existingSecret` with `database.existingSecretKey` (default `url`), then `database.fromSecret` (CloudNativePG by default). Prefer an existing Secret for external PostgreSQL credentials. Helm injects the connection URL and generates a shared token that it reuses on upgrades. Set `runtime.existingSecret` to manage the token yourself. Keep the same database on upgrade to preserve tasks.
 
 For **Docker Compose**, the single-host script generates both credentials. For **manual Docker deployments**, supply the URL and token in `cluster.env`.
 
