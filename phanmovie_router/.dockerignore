@@ -1,0 +1,12 @@
+**
+!__init__.py
+!server.py
+!protocol/
+!protocol/*.py
+!entrypoint.sh
+!requirements.txt
+**/__pycache__/
+**/.env*
+**/*.env
+**/*.key
+**/*.pem

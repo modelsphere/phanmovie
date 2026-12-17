@@ -1,0 +1,16 @@
+# Match the Helm release qwen4 in namespace video.
+apiVersion: inference.modelsphere.dev/v1alpha1
+kind: JobSLORequirement
+metadata:
+  name: qwen4
+  namespace: video
+spec:
+  serviceId: qwen4
+  priority: 10
+  minimumDeployment: {type: replica, value: 1}
+  maximumDeployment: {type: replica, value: 2}
+  queue:
+    maxDepth: 2
+    promql: >-
+      sum(max by (pod) (sglang:num_queue_reqs{namespace="video",app="qwen4-sglang"}))
+      + sum(max by (pod) (sglang:num_running_reqs{namespace="video",app="qwen4-sglang"}))

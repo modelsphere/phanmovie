@@ -1,0 +1,26 @@
+[project]
+name = "phanmovie-server"
+version = "0.1.0"
+readme = "README.md"
+description = "Phanmovie API, distributed scheduler and LTX GPU executor"
+requires-python = ">=3.11"
+dynamic = ["dependencies"]
+
+[project.optional-dependencies]
+test = ["pytest>=8", "numpy", "PyYAML>=6"]
+
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.dynamic]
+dependencies = {file = ["deploy/runtime-requirements.txt", "phanmovie_service/requirements.txt"]}
+
+[tool.setuptools.packages.find]
+include = ["app*", "_assets_", "phanmovie_service*", "phanmovie_executor*", "phanmovie_router*"]
+
+[tool.setuptools.package-data]
+_assets_ = ["*.md"]
+phanmovie_service = ["entrypoint.sh"]
+phanmovie_router = ["entrypoint.sh"]
+phanmovie_executor = ["entrypoint.sh"]

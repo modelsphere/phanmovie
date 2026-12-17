@@ -1,0 +1,66 @@
+# Configuration and model weights
+
+Run commands from the project root. The Python configuration loader reads process environment variables first, then `.env.local` and `.env`. Set `PHANMOVIE_ENV_FILE` to load only the specified file and process environment. Inject process-level variables such as the database URL and internal token directly into the process. The Docker scripts use `--env-file`.
+
+## Model files
+
+The application and Helm chart default to `PHANMOVIE_MODEL_ROOT=/mnt/models/LTX-2.5`. The single-host script `deploy/standalone.sh` uses `PHANMOVIE_MODELS_DIR` itself as the default root. In Helm, set `models.root: "."` to use the mount directory directly.
+
+The table lists the default split weights. With the exception of the MSR LoRA, paths can be absolute or relative to the model root. Use compatible weights that you have permission to use.
+
+| Used by | Environment variable | Default file |
+| --- | --- | --- |
+| All workflows | `PHANMOVIE_TEXT_ENCODER` | `text_encoders/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors` |
+| All workflows | `PHANMOVIE_VIDEO_VAE` | `vae/ltx-2.5-video-vae-bf16.safetensors` |
+| All workflows | `PHANMOVIE_AUDIO_VAE` | `vae/ltx-2.5-audio-vae-bf16.safetensors` |
+| Duration prediction | `PHANMOVIE_DURATION_HEAD` | `model_patches/ltx-2.5-duration-head-bf16.safetensors` |
+| Spatial upscaling | `PHANMOVIE_SPATIAL_UPSAMPLER` | `latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors` |
+| Two-stage workflows | `PHANMOVIE_TRANSFORMER` | `diffusion_models/ltx-2.5-22b-dev-transformer-bf16.safetensors` |
+| Two-stage workflows | `PHANMOVIE_DISTILLED_LORA` | `loras/ltx-2.5-22b-distilled-lora-450-bf16.safetensors` |
+| DFR | `PHANMOVIE_DFR_TRANSFORMER` | `diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors` |
+| DFR | `PHANMOVIE_DFR_DETAILING_LORA` | `loras/ltx-2.5-22b-ic-lora-pixel-spatial-upscaler-x2-1.0.safetensors` |
+| DFR temporal upscaling | `PHANMOVIE_TEMPORAL_UPSAMPLER` | `latent_upscale_models/ltx-2.5-latent-temporal-upscaler-x2-bf16-1.0.safetensors` |
+| Both reference workflows | `PHANMOVIE_MSR_LORA` | `/mnt/models/LTX-2.5-Multiple-Subject-Reference/LTX-2.5-Licon-MSR-V2.safetensors` |
+
+Set `PHANMOVIE_MSR_LORA` to an absolute path to compatible weights with reference slot metadata. For custom styles, set `PHANMOVIE_STYLE_LORA_PATH` or use `PHANMOVIE_STYLE_LORA_MAP`, a JSON object mapping style names to paths. Append a strength as in `loras/example.safetensors:0.8` and separate multiple files with commas.
+
+```bash
+python -m scripts.check_models --workflow dfr_msr
+python -m scripts.check_models --workflow dfr_high_quality --temporal
+```
+
+## Service settings
+
+For **Helm**, [database settings](https://github.com/modelsphere/helm-charts/tree/main/charts/phanmovie#database) select a direct `database.url`, then `database.existingSecret` with `database.existingSecretKey` (default `url`), then `database.fromSecret` (CloudNativePG by default). Prefer an existing Secret for external PostgreSQL credentials. Helm injects the connection URL and generates a shared token that it reuses on upgrades. Set `runtime.existingSecret` to manage the token yourself. Keep the same database on upgrade to preserve tasks.
+
+For **Docker Compose**, the single-host script generates both credentials. For **manual Docker deployments**, supply the URL and token in `cluster.env`.
+
+| Variable | Purpose |
+| --- | --- |
+| `PHANMOVIE_DATABASE_URL` | Connection URL for the dedicated PostgreSQL database shared by all pools in one deployment. The role needs table creation privileges. Cleanup uses session locks and requires a direct connection or session pooling. |
+| `PHANMOVIE_INTERNAL_TOKEN` | Shared random token for communication between the Server and Executor. |
+| `PHANMOVIE_POOL` | Workflow served by this Server and Executor pair. |
+| `PHANMOVIE_EXECUTION_MODE`, `PHANMOVIE_GPU_IDS` | Named workflow pools use `dual_gpu_shared_dev` with container GPU IDs `0,1`. |
+| `PHANMOVIE_EXECUTOR_BIND`, `PHANMOVIE_EXECUTOR_URL` | Executor listening address and the URL used by the scheduler. Use reachable addresses for cross-node traffic. |
+| `PHANMOVIE_ROUTER_POOLS` | JSON mapping of workflow names to Server URL lists. See the [Router example](phanmovie_router/example.env). |
+| `PHANMOVIE_REFERENCE_WORKFLOW` | Default reference workflow, either `dfr_msr` (default) or `msr_two_stages`. Keep the Router and Server in sync. |
+| `PHANMOVIE_PUBLIC_BASE_URL` | Public download URL prefix. If empty, the Server derives it from the request. |
+| `PHANMOVIE_PROXY_HOPS` | Number of trusted reverse proxy hops. Set to 0 for direct access, or match your proxy chain. |
+| `PHANMOVIE_OUTPUT_DIR` | Working files and generated videos. Defaults to `outputs`. Replicas need the same absolute path on shared writable storage. |
+| `PHANMOVIE_RETENTION_HOURS` | Task lifetime from creation, 24 hours by default. Active tasks are protected. |
+| `PHANMOVIE_REAPER_INTERVAL_S` | Cleanup interval in seconds. Defaults to 300. The cluster checks orphaned directories and uploads hourly and expires archives daily. |
+| `PHANMOVIE_ARCHIVE_REQUESTS` | Defaults to `true`. Saves prompts, rewrites and decoded images under `_request_archive` by date. Retains the current UTC day and the previous 30 days. Set to `false` to stop new archives. Existing archives still expire. Use the same setting across replicas. |
+
+The cleanup worker opens a separate database connection for the duration of its work. Other replicas use their connection pools to check when cleanup is due. Concurrent attempts to become the cleanup worker may briefly open extra connections. See [schema upgrades and cleanup](https://github.com/modelsphere/helm-charts/tree/main/charts/phanmovie#schema-upgrades-and-cleanup).
+
+## Optional prompt enhancement
+
+Set `PHANMOVIE_ENHANCER_BASE_URL` and `PHANMOVIE_ENHANCER_MODEL` for a Chat Completions compatible service. The client uses `PHANMOVIE_ENHANCER_API_KEY` and falls back to `OPENAI_API_KEY` from the process environment. Configure only trusted endpoints. Separate multiple addresses or models with commas. Endpoints in the same group share credentials. Test with synthetic input using `python -m scripts.smoke_enhancer --case text`.
+
+For a direct endpoint without authentication, set `PHANMOVIE_ENHANCER_PRIMARY_BASE_URL` and `PHANMOVIE_ENHANCER_PRIMARY_MODEL`. Set `PHANMOVIE_ENHANCER_EXTERNAL_FIRST=false` to try that endpoint first.
+
+The Server loads the [Chinese prompt rewriting rules](_assets_/enhancement_guidance.md) by default. To use the [English rules](_assets_/enhancement_guidance_en.md), set `PHANMOVIE_ENHANCER_GUIDANCE` to the English file path. The Server image includes it at `/srv/phanmovie-ha/_assets_/enhancement_guidance_en.md`.
+
+## Docker startup scripts
+
+Set `PHANMOVIE_SHARED_DIR` and `PHANMOVIE_MODELS_DIR` to absolute host paths. The containers mount them at the same paths. The shared directory overrides `PHANMOVIE_OUTPUT_DIR`. Use `PHANMOVIE_DEVICES` to select physical GPUs. Override individual local images with `PHANMOVIE_ROUTER_IMAGE`, `PHANMOVIE_SERVICE_IMAGE` and `PHANMOVIE_GPU_IMAGE`. See [Settings](app/config.py) and the [Server example](deploy/example.env).
