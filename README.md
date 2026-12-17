@@ -38,29 +38,35 @@ The script builds missing application images, creates a Docker bridge network, a
 
 ## Kubernetes deployment
 
-The [Phanmovie chart](https://github.com/modelsphere/helm-charts/tree/main/charts/phanmovie) lives alongside MiniMax H3 in `modelsphere/helm-charts`. It starts four workflow pools with two GPUs each. For two GPUs total, follow the [single-pool example](https://github.com/modelsphere/helm-charts/tree/main/charts/phanmovie#install-a-single-pool) and save your values in `video.local.yaml`.
+The [Phanmovie chart](https://github.com/modelsphere/helm-charts/tree/main/charts/phanmovie)
+in `modelsphere/helm-charts` defaults to four workflow pools (eight GPUs) and
+CloudNativePG. Its [single-pool example](https://github.com/modelsphere/helm-charts/tree/main/charts/phanmovie#install-a-single-pool)
+runs one two-GPU pool. Use the same chart for a new single-instance PostgreSQL
+database or an existing database. No application build is required if the cluster
+can pull all the images.
 
-- Prepare a shared read-write volume and make the model weights available to the GPU nodes. Set `models.root: "."` if the weights sit directly in the model mount.
-- The chart uses **CloudNativePG** by default. Check that the `cnpg-rw` Secret in `middleware` belongs to the `phanmovie` role, or set `database.fromSecret` to the matching credentials.
-- To connect to existing PostgreSQL, use `database.existingSecret` in the release namespace and set `database.existingSecretKey` if the URL key differs from `url`. A direct `database.url` takes precedence by default. Both options skip CNPG provisioning.
-- Helm injects the connection URL and internal token. When upgrading, keep the same database to retain tasks. See [database configuration and upgrades](https://github.com/modelsphere/helm-charts/tree/main/charts/phanmovie#database).
-- For a private registry, set `router.image.repository`, `server.image.repository` and `executor.image.repository`. Empty component tags use the chart's `appVersion`.
-
-With both repositories in the same parent directory, preview the resources and then install from the Phanmovie repository root. With the default password lookup, offline rendering omits the database Secret. Use Helm with access to the target cluster for the install or upgrade.
-
-```bash
-helm template movie ../helm-charts/charts/phanmovie -n video -f video.local.yaml
-helm upgrade --install movie ../helm-charts/charts/phanmovie -n video --create-namespace -f video.local.yaml
-```
-
-Once the chart is published, you can also install it from the Helm repository. Check the available versions, Kubernetes context and image references first.
+With both repositories in the same parent directory, prepare the [model files](env.md#model-files)
+and [your local values](deploy/README.md#kubernetes-with-standalone-postgresql).
+Run the following command from the Phanmovie repository root.
 
 ```bash
-helm repo add modelsphere https://modelsphere.github.io/helm-charts
-helm repo update modelsphere
-helm search repo modelsphere/phanmovie --versions
-helm upgrade --install movie modelsphere/phanmovie --version 0.1.0 -n video --create-namespace -f video.local.yaml
+chart=../helm-charts/charts/phanmovie
+helm upgrade --install movie "$chart" -n video --create-namespace \
+  -f "$chart/examples/single-pool.yaml" -f video.local.yaml \
+  --wait --timeout 30m
 ```
+
+For a private registry, override `router.image.repository`, `server.image.repository`
+and `executor.image.repository`. Empty application tags use the chart's `appVersion`.
+Set `database.standalone.image.repository` and `database.standalone.image.tag` for
+a private PostgreSQL mirror. Keep the database source and both values files
+consistent across upgrades. See [database configuration and upgrades](https://github.com/modelsphere/helm-charts/tree/main/charts/phanmovie#database).
+
+Once published, use `helm repo add modelsphere https://modelsphere.github.io/helm-charts`,
+`helm repo update modelsphere` and `helm search repo modelsphere/phanmovie --versions`.
+To use the packaged chart and its matching example, extract it with
+`helm pull modelsphere/phanmovie --version 0.1.0 --untar --untardir ./charts`
+and set `chart=./charts/phanmovie` in the command above.
 
 [Pool autoscaling](https://github.com/modelsphere/helm-charts/tree/main/charts/phanmovie#autoscaling), [gateway routing](https://github.com/modelsphere/helm-charts/tree/main/charts/phanmovie#modelroute) and the separate [Qwen4 prompt enhancement service](deploy/qwen4/README.md) are optional and disabled by default.
 

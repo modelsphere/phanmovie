@@ -29,7 +29,7 @@ flowchart LR
 
 ## Storage and access
 
-All replicas in a deployment must share one database and mount the same output directory at the same path. Helm defaults to CloudNativePG and also supports an existing PostgreSQL database. The single-host Docker configuration runs PostgreSQL in Compose.
+All replicas in a deployment must share one database and mount the same output directory at the same path. Helm defaults to CloudNativePG. It can also start a single PostgreSQL instance or connect to an existing database. The single-host Docker configuration runs PostgreSQL in Compose.
 
 Task directories can contain prompt text, staged media and execution parameters. Restrict access to both the database and the output directory. Access logs can include client addresses, paths and query strings. Keep credentials out of URLs.
 
