@@ -281,7 +281,9 @@ class ClusterTest(unittest.TestCase):
         self.cfg = replace(self.cfg, archive_requests=False)
         task = self.submit()
         self.assertFalse(archive_dir(self.store.get(task)).exists())
-        self.prepare()
+        with patch("phanmovie_service.prepare.save_rewrite") as save:
+            self.prepare()
+        save.assert_not_called()
         job = self.store.get(task)
         self.assertEqual(job.status, "queued")
         self.assertFalse(archive_dir(job).exists())
@@ -294,6 +296,7 @@ class ClusterTest(unittest.TestCase):
     def test_preprocess_reclaim_and_fenced_publication(self):
         from app.cluster.store import LostLease
         from app.cluster.request_archive import archive_dir
+        from phanmovie_service.prepare import prepare
 
         self.request["parameters"]["preprocess_prompt"] = True
         task = self.submit()
@@ -306,10 +309,9 @@ class ClusterTest(unittest.TestCase):
             self.prepare()
         job = self.store.get(task)
         archive = archive_dir(job)
-        rejected = stale["body"]
-        rejected["request_metadata"]["prompt_preprocess"]["enhanced_prompt"] = "stale rewrite"
-        with self.assertRaises(LostLease):
-            self.store.update(stale, phase="done", body=rejected)
+        with patch("phanmovie_service.preprocess.run_for_job", return_value=("stale rewrite", {})):
+            with self.assertRaises(LostLease):
+                prepare(self.store, stale, self.cfg, discover_workflows())
         self.assertEqual(json.loads((archive / "rewrite.json").read_text())["enhanced_prompt"], "accepted rewrite")
         self.assertEqual(self.store.get(task).parameters["seed"], 7)
         second = self.submit()
@@ -321,6 +323,65 @@ class ClusterTest(unittest.TestCase):
         self.assertFalse((self.store.root / "_scratch" / task).exists())
         self.assertEqual(json.loads((archive / "request.json").read_text())["text"], ["A cat."])
         self.assertEqual(json.loads((archive / "rewrite.json").read_text())["enhanced_prompt"], "accepted rewrite")
+
+    def test_stalled_rewrite_archive_releases_job_and_pool_counter(self):
+        from app.cluster import request_archive
+
+        self.request["parameters"]["preprocess_prompt"] = True
+        first, second = self.submit(), self.submit()
+        entered, release = threading.Event(), threading.Event()
+        write = request_archive._write_json
+
+        def stall(path, value):
+            if path.parent.name == first and path.name == "rewrite.json":
+                entered.set()
+                release.wait(10)
+            write(path, value)
+
+        with ThreadPoolExecutor(1) as workers, patch.object(request_archive, "_write_json", stall), patch(
+            "phanmovie_service.preprocess.run_for_job", return_value=("enhanced", {})
+        ):
+            pending = workers.submit(self.prepare)
+            try:
+                self.assertTrue(entered.wait(5))
+                with self.store.db() as conn:
+                    row = conn.execute("SELECT phase, token FROM pm_jobs WHERE id=%s FOR UPDATE NOWAIT",
+                                       (first,)).fetchone()
+                    self.assertEqual(row, {"phase": "ready", "token": None})
+                    self.assertEqual(conn.execute(
+                        "SELECT total FROM pm_prompt_rewrite_totals FOR UPDATE NOWAIT"
+                    ).fetchone()["total"], 1)
+                self.prepare()
+                self.assertFalse(pending.done())
+                self.assertEqual(self.store.get(second).parameters["prompt"], "enhanced")
+                with self.store.db() as conn:
+                    self.assertEqual(conn.execute(
+                        "SELECT total FROM pm_prompt_rewrite_totals"
+                    ).fetchone()["total"], 2)
+            finally:
+                release.set()
+            pending.result(timeout=5)
+
+    def test_archive_failure_retries_only_the_file_then_cleanup_repairs_it(self):
+        from app.cluster.request_archive import archive_dir
+
+        self.request["parameters"]["preprocess_prompt"] = True
+        task = self.submit()
+        archive = archive_dir(self.store.get(task)) / "rewrite.json"
+        with patch("phanmovie_service.preprocess.run_for_job", return_value=("committed", {})) as rewrite, patch(
+            "phanmovie_service.prepare.save_rewrite", side_effect=OSError("volume unavailable")
+        ) as save, self.assertLogs(level="ERROR") as logs:
+            self.prepare()
+        self.assertIn(task, logs.output[-1])
+        self.assertEqual(save.call_count, 2)
+        rewrite.assert_called_once()
+        self.assertIsNone(json.loads(archive.read_text())["enhanced_prompt"])
+        self.assertEqual(self.store.get(task).parameters["prompt"], "committed")
+        with self.store.db() as conn:
+            self.assertEqual(conn.execute("SELECT phase FROM pm_jobs").fetchone()["phase"], "ready")
+            conn.execute("UPDATE pm_jobs SET expires=0")
+        self.assertEqual(self.store.clean(), 1)
+        self.assertEqual(json.loads(archive.read_text())["enhanced_prompt"], "committed")
 
     def test_poll_preparation_stages_and_output_frame_rate(self):
         self.request.update(workflow="dfr_high_quality", fps=30,
@@ -626,9 +687,8 @@ class ClusterTest(unittest.TestCase):
         barrier = threading.Barrier(22, timeout=10)
 
         def startup(_):
-            with psycopg.connect(self.store.dsn, row_factory=psycopg.rows.dict_row) as conn:
-                barrier.wait()
-                schema._migrate(conn)
+            barrier.wait()
+            schema.migrate(lambda: psycopg.connect(self.store.dsn, row_factory=psycopg.rows.dict_row))
 
         with patch.object(schema.logger, "info") as installed, ThreadPoolExecutor(22) as pool:
             list(pool.map(startup, range(22)))
@@ -669,6 +729,20 @@ class ClusterTest(unittest.TestCase):
         with patch.object(cleanup.psycopg, "connect") as connect:
             self.store.clean(scheduled=True)
             connect.assert_not_called()
+
+    def test_cleanup_releases_schedule_row_before_opening_dedicated_connection(self):
+        from app.cluster import cleanup
+
+        acquire = cleanup._acquire_session
+
+        def check(store, stack):
+            with store.db() as conn:
+                conn.execute("SELECT 1 FROM pm_maintenance WHERE kind='jobs' FOR UPDATE NOWAIT")
+            return acquire(store, stack)
+
+        with patch.object(cleanup, "_acquire_session", side_effect=check) as session:
+            self.store.clean(scheduled=True)
+        session.assert_called_once()
 
     def test_cleanup_skips_locked_and_busy_jobs_and_drains_batches(self):
         from app.cluster.cleanup import BATCH
@@ -759,8 +833,11 @@ class ClusterTest(unittest.TestCase):
         scratch = self.store.root / "_scratch" / new_job_id()
         scratch.mkdir()
         os.utime(scratch, (0, 0))
-        with self.store.db() as submitting:
-            cleanup.lock_upload_refs(submitting, [str(upload)])
+        with cleanup.job_registration(self.store, [str(upload)]) as submitting:
+            with self.store.db() as conn:
+                state = conn.execute("SELECT state, xact_start FROM pg_stat_activity WHERE pid=%s",
+                                     (submitting.info.backend_pid,)).fetchone()
+                self.assertEqual(state, {"state": "idle", "xact_start": None})
             self.store.clean()
             self.assertTrue(upload.exists())
             self.assertFalse(scratch.exists())
@@ -799,8 +876,8 @@ class ClusterTest(unittest.TestCase):
             return unlink(path, *args, **kwargs)
 
         def register():
-            with self.store.db() as conn:
-                cleanup.lock_upload_refs(conn, [str(asset)])
+            with cleanup.job_registration(self.store, [str(asset)]):
+                pass
 
         with ThreadPoolExecutor(2) as pool, patch.object(Path, "unlink", stalled):
             cleaning = pool.submit(self.store.clean, scheduled=True)

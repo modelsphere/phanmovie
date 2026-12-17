@@ -14,7 +14,7 @@ from psycopg.types.json import Jsonb
 
 from phanmovie_service.prepare import prepare
 from phanmovie_service.scheduler import Scheduler
-from app.cluster.cleanup import BATCH, lock_upload_refs
+from app.cluster.cleanup import BATCH, job_registration
 from app.cluster.store import LostLease, Store
 from app.config import get_settings
 from app.jobs import Job, _JOB_ID_RE
@@ -66,9 +66,7 @@ def import_terminal(store):
                 raise FileNotFoundError(video)
             job.artifacts["video_path"] = str(video)
         refs = store.upload_refs(job)
-        with store.db() as conn:
-            # Legacy terminal results may legitimately lack their inputs.
-            lock_upload_refs(conn, refs, allow_missing=True)
+        with job_registration(store, refs, allow_missing=True) as conn:
             conn.execute(
                 """INSERT INTO pm_jobs(id,pool,recipe,created,expires,phase,body,refs)
                 VALUES(%s,%s,'',%s,%s,'done',%s,%s) ON CONFLICT(id) DO NOTHING""",

@@ -13,7 +13,7 @@ from psycopg_pool import ConnectionPool
 
 from app.jobs import Job, JobStore, new_job_id
 from app.cluster import cleanup, schema
-from app.cluster.request_archive import save_request, save_rewrite
+from app.cluster.request_archive import save_request
 
 
 class LostLease(Exception):
@@ -155,8 +155,7 @@ class Store:
             for k in ("width", "height", "num_frames", "seconds", "fps", "temporal_upscalings")
             if k in parameters
         }
-        with self.db(timeout=30) as conn:
-            cleanup.lock_upload_refs(conn, refs)
+        with cleanup.job_registration(self, refs) as conn:
             conn.execute(
                 """INSERT INTO pm_jobs(id,pool,recipe,body,created,expires,phase,refs)
                 VALUES(%s,%s,'',%s,%s,%s,'prepare',%s)""",
@@ -280,7 +279,4 @@ class Store:
             ).rowcount
             if not updated:
                 raise LostLease(row["id"])
-            if (self.archive_requests and row["phase"] == "prepare"
-                    and changes.get("phase") in {"ready", "done"} and "body" in changes):
-                save_rewrite(Job(**changes["body"]))
         row.update(changes)

@@ -1,6 +1,6 @@
 """Cluster-wide retention. Never use a pooled connection for session locks."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import logging
 from pathlib import Path
 import shutil
@@ -18,13 +18,28 @@ logger = logging.getLogger(__name__)
 BATCH = 100
 
 
-def lock_upload_refs(conn, refs, *, allow_missing=False):
-    # Recheck after waiting for an in-flight unlink, before registering any refs.
-    if not refs:
+@contextmanager
+def job_registration(store, refs, *, allow_missing=False):
+    """Provide a connection for one job INSERT, fencing concurrent upload deletion."""
+    if not refs or allow_missing:
+        # Legacy imports may lack the files. They only need to fence the INSERT.
+        with store.db(timeout=30) as conn:
+            if refs:
+                conn.execute("SELECT pg_advisory_xact_lock_shared(65001402)")
+            yield conn
         return
-    conn.execute("SELECT pg_advisory_xact_lock_shared(65001402)")
-    if not allow_missing and any(not Path(ref).is_file() for ref in refs):
-        raise ValueError("uploaded input no longer exists")
+
+    # A cleaner can unlink between stat and INSERT. Protect both on one dedicated
+    # session, but keep the potentially slow filesystem check outside a transaction.
+    # Closing this session releases the lock even on a failed check or INSERT.
+    with psycopg.connect(
+        store.dsn, autocommit=True, connect_timeout=5, application_name="phanmovie-upload",
+    ) as conn:
+        conn.execute("SET lock_timeout='5s'; SET statement_timeout='15s'")
+        conn.execute("SELECT pg_advisory_lock_shared(65001402)")
+        if any(not Path(ref).is_file() for ref in refs):
+            raise ValueError("uploaded input no longer exists")
+        yield conn
 
 
 def _remove_job_files(conn, store, row):
@@ -221,8 +236,8 @@ def _acquire_session(store, stack):
 def run(store, deleted_id=None, *, scheduled=False):
     with ExitStack() as stack:
         if scheduled:
-            # Serialize connection creation during a simultaneous rollout. Release
-            # this one maintenance row and the pool slot before touching any files.
+            # Filter simultaneous checks, then release the row and pool slot
+            # before connecting. The session lock and _due() decide who runs.
             with store.db() as pooled:
                 pooled.execute("""SET LOCAL lock_timeout='1s'; SET LOCAL statement_timeout='10s';
                                   SET LOCAL idle_in_transaction_session_timeout='30s'""")
@@ -231,9 +246,7 @@ def run(store, deleted_id=None, *, scheduled=False):
                     AND EXISTS (SELECT 1 FROM pm_maintenance WHERE next_run<=now())
                     FOR UPDATE SKIP LOCKED""").fetchone():
                     return 0
-                conn = _acquire_session(store, stack)
-        else:
-            conn = _acquire_session(store, stack)
+        conn = _acquire_session(store, stack)
         if conn is None:
             return 0
         if deleted_id is not None:

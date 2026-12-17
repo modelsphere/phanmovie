@@ -8,6 +8,7 @@ from pathlib import Path
 import secrets
 import shutil
 import threading
+import time
 from uuid import uuid4
 
 from psycopg import Error as DatabaseError
@@ -15,6 +16,7 @@ from psycopg import Error as DatabaseError
 from phanmovie_service.api.v3 import _process
 from phanmovie_service.job_preprocess import preprocess_then_submit
 from app.cluster.attempts import LocalJobs
+from app.cluster.request_archive import save_rewrite
 from app.jobs import Job
 from app.media import local_media_path
 
@@ -22,6 +24,24 @@ from app.media import local_media_path
 class Prepared:
     def submit(self, job):
         return job.id
+
+
+def _archive_rewrite(job):
+    """Retry only the file write. Cleanup also restores it from the committed job."""
+    start = time.monotonic()
+    for attempt in (1, 2):
+        try:
+            save_rewrite(job)
+            break
+        except OSError:
+            if attempt == 2:
+                logging.exception("Rewrite archive deferred until cleanup job=%s", job.id)
+                break
+            logging.warning("Retrying rewrite archive job=%s", job.id, exc_info=True)
+            time.sleep(0.5)
+    elapsed = time.monotonic() - start
+    if elapsed >= 3:
+        logging.warning("Slow rewrite archive job=%s duration_s=%.3f", job.id, elapsed)
 
 
 def freeze_inputs(job):
@@ -113,3 +133,9 @@ def prepare(store, row, settings, registry):
     finally:
         stop.set()
         heartbeat.join()
+
+    # Only the lease holder that committed the transition can publish the rewrite.
+    # Shared storage can stall for minutes. Release both the counter lock and the
+    # pool connection before touching it, and don't renew an already released lease.
+    if store.archive_requests:
+        _archive_rewrite(job)

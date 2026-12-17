@@ -219,7 +219,8 @@ def _state(conn):
     return compatible, registered
 
 
-def _migrate(conn):
+def _migrate(conn) -> bool | None:
+    """Return whether queue DDL ran, or None if the schema was already current."""
     conn.execute("""SET LOCAL lock_timeout='2s'; SET LOCAL statement_timeout='60s';
                     SET LOCAL idle_in_transaction_session_timeout='30s'""")
     if _state(conn) == (True, True):
@@ -239,14 +240,16 @@ def _migrate(conn):
         AND j.phase IN ('prepare','ready','execute')""")
     conn.execute("""INSERT INTO pm_schema_version(version) VALUES (%s)
                     ON CONFLICT (singleton) DO UPDATE SET version=excluded.version""", (VERSION,))
-    logger.info("Installed queue schema version=%s queue_ddl=%s", VERSION, not compatible)
+    return not compatible
 
 
 def migrate(db):
     for delay in (2, 4, 8, None):
         try:
             with db() as conn:
-                _migrate(conn)
+                queue_ddl = _migrate(conn)
+            if queue_ddl is not None:
+                logger.info("Installed queue schema version=%s queue_ddl=%s", VERSION, queue_ddl)
             return
         except LockNotAvailable:
             if delay is None:

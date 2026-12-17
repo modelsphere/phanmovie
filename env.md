@@ -37,7 +37,7 @@ For **Docker Compose**, the single-host script generates both credentials. For *
 
 | Variable | Purpose |
 | --- | --- |
-| `PHANMOVIE_DATABASE_URL` | Connection URL for the dedicated PostgreSQL database shared by all pools in one deployment. The role needs table creation privileges. Cleanup uses session locks and requires a direct connection or session pooling. |
+| `PHANMOVIE_DATABASE_URL` | Connection URL for the dedicated PostgreSQL database shared by all pools in one deployment. The role needs table creation privileges. Cleanup and registration of existing uploads use session locks and require a direct connection or session pooling. |
 | `PHANMOVIE_INTERNAL_TOKEN` | Shared random token for communication between the Server and Executor. |
 | `PHANMOVIE_POOL` | Workflow served by this Server and Executor pair. |
 | `PHANMOVIE_EXECUTION_MODE`, `PHANMOVIE_GPU_IDS` | Named workflow pools use `dual_gpu_shared_dev` with container GPU IDs `0,1`. |
