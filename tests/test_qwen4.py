@@ -19,12 +19,18 @@ yaml = pytest.importorskip("yaml")
 CONFIG = Path(__file__).resolve().parents[1] / "deploy" / "qwen4"
 
 
-def test_qwen4_smoke_client_checks_text_image_and_metrics():
+@pytest.mark.parametrize("key", ["", "qwen-key"])
+def test_qwen4_smoke_client_checks_text_image_and_metrics(monkeypatch, key):
+    monkeypatch.setenv("PHANMOVIE_ENHANCER_API_KEY", "external-key")
+    monkeypatch.setenv("OPENAI_API_KEY", "fallback-key")
+    monkeypatch.setenv("PHANMOVIE_ENHANCER_PRIMARY_API_KEY", key)
     model = "synthetic-model"
     requests = []
+    headers = []
 
     class Handler(BaseHTTPRequestHandler):
         def reply(self, body):
+            headers.append(self.headers.get("Authorization"))
             self.send_response(200)
             self.end_headers()
             self.wfile.write(body)
@@ -60,6 +66,7 @@ def test_qwen4_smoke_client_checks_text_image_and_metrics():
             root = f"http://127.0.0.1:{server.server_port}"
             assert smoke_qwen4.check(root, model)["metrics"] == "ok"
             assert requests == ["/v1/models", "/v1/chat/completions", "/v1/chat/completions", "/metrics"]
+            assert headers == (["Bearer qwen-key"] if key else [None]) * 4
             with pytest.raises(ValueError, match="missing"):
                 smoke_qwen4.check(root, "unavailable")
         finally:

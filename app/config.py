@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import math
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -173,14 +173,15 @@ class Settings:
     reaper_interval_s: float = 300.0
 
     # ---------- Prompt enhancement (phanmovie_service/preprocess.py) ----------
-    # PRIMARY_* identifies the anonymous private endpoint in either request order.
+    # PRIMARY_* identifies the direct endpoint in either request order.
     enhancer_external_first: bool = True
     enhancer_primary_base_url: str = ""
     enhancer_primary_model: str = DEFAULT_ENHANCER_PRIMARY_MODEL
+    enhancer_primary_api_key: str = field(default="", repr=False)
     enhancer_primary_timeout_s: float = DEFAULT_ENHANCER_PRIMARY_TIMEOUT_S
     enhancer_base_url: str = ""  # CSV in priority order, shared model names and credentials.
     enhancer_model: str = ""  # CSV in priority order; first successful rewrite wins.
-    enhancer_api_key: str = ""
+    enhancer_api_key: str = field(default="", repr=False)
     enhancer_timeout_s: float = 60.0
     enhancer_temperature: float | None = None
     enhancer_max_tokens: int = DEFAULT_ENHANCER_MAX_TOKENS
@@ -347,6 +348,7 @@ _ENV_MAP: dict[str, tuple[str, type]] = {
     "PHANMOVIE_ENHANCER_EXTERNAL_FIRST": ("enhancer_external_first", bool),
     "PHANMOVIE_ENHANCER_PRIMARY_BASE_URL": ("enhancer_primary_base_url", str),
     "PHANMOVIE_ENHANCER_PRIMARY_MODEL": ("enhancer_primary_model", str),
+    "PHANMOVIE_ENHANCER_PRIMARY_API_KEY": ("enhancer_primary_api_key", str),
     "PHANMOVIE_ENHANCER_PRIMARY_TIMEOUT_S": ("enhancer_primary_timeout_s", float),
     "PHANMOVIE_ENHANCER_BASE_URL": ("enhancer_base_url", str),
     "PHANMOVIE_ENHANCER_MODEL": ("enhancer_model", str),

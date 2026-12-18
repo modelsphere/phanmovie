@@ -105,6 +105,40 @@ class EnhancerFailoverTests(TestCase):
         self.assertEqual(job.request_metadata['prompt_preprocess']['model'], 'local_model-local')
         self.assertEqual(self.request_log, [(self.server.server_port, '/v1/chat/completions', None, 'local_model-local')])
 
+    def test_endpoint_keys_follow_the_model_in_both_request_orders(self):
+        from app import config
+
+        env = {
+            'PHANMOVIE_ENHANCER_BASE_URL': self.primary_url,
+            'PHANMOVIE_ENHANCER_MODEL': 'external',
+            'PHANMOVIE_ENHANCER_API_KEY': 'external-key',
+            'PHANMOVIE_ENHANCER_PRIMARY_BASE_URL': self.backup_url,
+            'PHANMOVIE_ENHANCER_PRIMARY_MODEL': 'qwen4',
+            'PHANMOVIE_ENHANCER_PRIMARY_API_KEY': 'qwen-key',
+            'OPENAI_API_KEY': 'unused-key',
+        }
+        for external_first in (True, False):
+            with (
+                self.subTest(external_first=external_first),
+                mock.patch.dict(os.environ, env, clear=True),
+                mock.patch.object(config, '_SETTINGS_SINGLETON', None),
+            ):
+                os.environ['PHANMOVIE_ENHANCER_EXTERNAL_FIRST'] = str(external_first)
+                settings = config.get_settings()
+                cfg = preprocess.config_from_settings(settings)
+                for key in ('external-key', 'qwen-key'):
+                    self.assertNotIn(key, repr(settings))
+                    self.assertNotIn(key, repr(cfg))
+                self.request_log.clear()
+                self.server.outcomes['external'] = 401 if external_first else 'rewritten'
+                self.backup.outcomes['qwen4'] = 'rewritten' if external_first else 401
+                answer, model = preprocess.enhance_with_model('raw', cfg=cfg)
+                expected = [('external', 'Bearer external-key'), ('qwen4', 'Bearer qwen-key')]
+                if not external_first:
+                    expected.reverse()
+                self.assertEqual((answer, model), ('rewritten', expected[-1][0]))
+                self.assertEqual([(name, auth) for _, _, auth, name in self.request_log], expected)
+
     def test_default_gateway_first_replays_input_without_gateway_credentials(self):
         from app.config import Settings
 

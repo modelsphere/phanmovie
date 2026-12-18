@@ -31,7 +31,7 @@ helm upgrade --install qwen4 "$chart" -n video --create-namespace \
 kubectl -n video port-forward service/qwen4 8050:8050
 ```
 
-Keep port forwarding active. In a second terminal with the Phanmovie Python dependencies installed, run the smoke test.
+Keep port forwarding active. In a second terminal with the Phanmovie Python dependencies installed, run the smoke test. If the endpoint requires authentication, supply its key through the `PHANMOVIE_ENHANCER_PRIMARY_API_KEY` environment variable. The script reads it directly from the environment.
 
 ```bash
 python scripts/smoke_qwen4.py --base-url http://127.0.0.1:8050 --model Qwen4-35B-A3B
@@ -51,7 +51,19 @@ Use this offline render only to inspect configuration. With the default CloudNat
 
 The overlay passes `http://qwen4:8050/v1` and the model name only to the Server in each pool. By default, the Server tries Qwen4 first. To try other configured endpoints first and keep Qwen4 as a fallback, set `PHANMOVIE_ENHANCER_EXTERNAL_FIRST` to the string `"true"`. If all endpoints fail, the Server uses the original prompt.
 
-Direct Qwen4 calls and external calls each have a 60-second read timeout. Adjust them with `PHANMOVIE_ENHANCER_PRIMARY_TIMEOUT_S` and `PHANMOVIE_ENHANCER_TIMEOUT_S` respectively. Each fallback request has its own timeout. For authenticated endpoints, store the key in a Secret and reference it with `valueFrom.secretKeyRef`. See [prompt enhancement settings](../../env.md#optional-prompt-enhancement).
+Direct Qwen4 calls and external calls each have a 60-second read timeout. Adjust them with `PHANMOVIE_ENHANCER_PRIMARY_TIMEOUT_S` and `PHANMOVIE_ENHANCER_TIMEOUT_S` respectively. Each fallback request has its own timeout.
+
+For an authenticated Qwen4 endpoint, add the following to your Phanmovie values. Create the referenced Secret key in the Phanmovie namespace before upgrading. Store the raw token without the `Bearer` prefix. The Server uses `PHANMOVIE_ENHANCER_API_KEY` only for the external endpoint. See [prompt enhancement settings](../../env.md#optional-prompt-enhancement).
+
+```yaml
+server:
+  enhancerEnv:
+    PHANMOVIE_ENHANCER_PRIMARY_API_KEY:
+      valueFrom:
+        secretKeyRef:
+          name: phanmovie-enhancer
+          key: PHANMOVIE_ENHANCER_PRIMARY_API_KEY
+```
 
 ## 4. Optional Qwen4 autoscaling
 

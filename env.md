@@ -57,7 +57,7 @@ The cleanup worker opens a separate database connection for the duration of its 
 
 Set `PHANMOVIE_ENHANCER_BASE_URL` and `PHANMOVIE_ENHANCER_MODEL` for a Chat Completions compatible service. The client uses `PHANMOVIE_ENHANCER_API_KEY` and falls back to `OPENAI_API_KEY` from the process environment. Configure only trusted endpoints. Separate multiple addresses or models with commas. Endpoints in the same group share credentials. Test with synthetic input using `python -m scripts.smoke_enhancer --case text`.
 
-For a direct endpoint without authentication, set `PHANMOVIE_ENHANCER_PRIMARY_BASE_URL` and `PHANMOVIE_ENHANCER_PRIMARY_MODEL`. Set `PHANMOVIE_ENHANCER_EXTERNAL_FIRST=false` to try that endpoint first.
+For a direct endpoint such as Qwen4, set `PHANMOVIE_ENHANCER_PRIMARY_BASE_URL` and `PHANMOVIE_ENHANCER_PRIMARY_MODEL`. Supply its own bearer token in `PHANMOVIE_ENHANCER_PRIMARY_API_KEY` if required. Leaving it empty sends no Authorization header to this endpoint. The direct client never inherits the external key or `OPENAI_API_KEY`. Set `PHANMOVIE_ENHANCER_EXTERNAL_FIRST=false` to try the direct endpoint first.
 
 The Server loads the [Chinese prompt rewriting rules](_assets_/enhancement_guidance.md) by default. To use the [English rules](_assets_/enhancement_guidance_en.md), set `PHANMOVIE_ENHANCER_GUIDANCE` to the English file path. The Server image includes it at `/srv/phanmovie-ha/_assets_/enhancement_guidance_en.md`.
 

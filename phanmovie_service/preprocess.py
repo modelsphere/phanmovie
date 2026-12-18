@@ -26,7 +26,7 @@ import logging
 import os
 import threading
 from contextlib import AbstractContextManager, contextmanager, nullcontext
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterator, TypeVar
 
 from app.config import (
@@ -117,7 +117,7 @@ class EnhancerConfig:
 
     base_url: str = ""
     model: str = ""
-    api_key: str = ""
+    api_key: str = field(default="", repr=False)
     timeout_s: float = 60.0
     temperature: float | None = None
     max_tokens: int | None = DEFAULT_ENHANCER_MAX_TOKENS
@@ -167,7 +167,7 @@ class EnhancerConfig:
 
 
 def config_from_settings(settings: Any) -> EnhancerConfig:
-    """Build the config from ``Settings`` (with an ``OPENAI_API_KEY`` fallback)."""
+    """Only the external endpoint may fall back to ``OPENAI_API_KEY``."""
     api_key = getattr(settings, "enhancer_api_key", "") or os.environ.get("OPENAI_API_KEY", "")
     primary_url = (getattr(settings, "enhancer_primary_base_url", "") or "").strip()
     cfg = EnhancerConfig(
@@ -187,7 +187,8 @@ def config_from_settings(settings: Any) -> EnhancerConfig:
             cfg, base_url=primary_url,
             model=(getattr(settings, "enhancer_primary_model", "") or "").strip() or DEFAULT_ENHANCER_PRIMARY_MODEL,
             timeout_s=float(getattr(settings, "enhancer_primary_timeout_s", DEFAULT_ENHANCER_PRIMARY_TIMEOUT_S)),
-            api_key="", proxy="",
+            api_key=(getattr(settings, "enhancer_primary_api_key", "") or "").strip(),
+            proxy="",
         )
         return replace(cfg, primary=primary)
     return cfg
@@ -198,7 +199,7 @@ def ensure_configured(cfg: EnhancerConfig) -> None:
         raise EnhancerNotConfigured(
             "prompt enhancer is not configured on this server; set "
             "PHANMOVIE_ENHANCER_PRIMARY_BASE_URL or PHANMOVIE_ENHANCER_BASE_URL and PHANMOVIE_ENHANCER_MODEL "
-            "(and PHANMOVIE_ENHANCER_API_KEY if required)"
+            "(use the corresponding API key if required)"
         )
 
 
