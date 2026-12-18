@@ -53,7 +53,9 @@ For **Docker Compose**, the single-host script generates both credentials. For *
 
 The cleanup worker opens a separate database connection for the duration of its work. Other replicas use their connection pools to check when cleanup is due. Concurrent attempts to become the cleanup worker may briefly open extra connections. See [schema upgrades and cleanup](https://github.com/modelsphere/helm-charts/tree/main/charts/phanmovie#schema-upgrades-and-cleanup).
 
-## Optional prompt enhancement
+## Prompt enhancement
+
+Configure at least one trusted enhancer for each Server pool. Every V3 task needs a successful rewrite before GPU execution. A Server can pass its readiness check without an enhancer, so verify the configuration with a test request. A refusal stops retries. If all configured models fail, the task fails without submitting the original prompt.
 
 Set `PHANMOVIE_ENHANCER_BASE_URL` and `PHANMOVIE_ENHANCER_MODEL` for a Chat Completions compatible service. The client uses `PHANMOVIE_ENHANCER_API_KEY` and falls back to `OPENAI_API_KEY` from the process environment. Configure only trusted endpoints. Separate multiple addresses or models with commas. Endpoints in the same group share credentials. Test with synthetic input using `python -m scripts.smoke_enhancer --case text`.
 

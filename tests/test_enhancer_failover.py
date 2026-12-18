@@ -345,7 +345,34 @@ class EnhancerFailoverTests(TestCase):
             next(chunks)
         self.assertEqual(self.backup.calls, [])
 
-    def test_all_endpoints_exhausted_per_model_before_job_fallback(self):
+    def test_refusal_stops_endpoint_and_model_retries(self):
+        # Refusal takes precedence even if the stream ends without a completion event.
+        stream = (b'data: {"choices":[{"delta":{"content":"prefix [NS"}}]}\n\n'
+                  b'data: {"choices":[{"delta":{"content":"FW] suffix"}}]}\n\n')
+        self.cfg = self.multi
+        for reply in ('[NSFW]', 'prefix [NSFW] suffix', stream):
+            with self.subTest(reply=reply):
+                self.request_log.clear()
+                self.server.outcomes['first'] = reply
+                record = mock.Mock()
+                job, submitted = self.run_job(record_attempt=record)
+                self.assertEqual([entry[3] for entry in self.request_log], ['first'])
+                self.assertFalse(self.backup.calls)
+                record.assert_called_once_with('dfr_high_quality', 'first', 'failed')
+                self.assert_rewrite_failure(job, submitted)
+
+    def test_msr_detects_refusal_after_decoding_the_rewrite(self):
+        from app.workflows.msr_two_stages import MSRParameters
+
+        image = Path(self.tmp.name) / 'frame.png'
+        image.write_bytes(b'frame')
+        params = MSRParameters(prompt='raw', reference_images=[str(image)])
+        self.server.outcomes['first'] = r'{"Image1":"a cat","enhanced_prompt":"\u005bNSFW\u005d"}'
+        job, submitted = self.run_job('msr_two_stages', params)
+        self.assertEqual(self.models_called(), ['first'])
+        self.assert_rewrite_failure(job, submitted)
+
+    def test_all_endpoints_exhausted_per_model_before_job_failure(self):
         self.cfg = replace(self.multi,
                            base_url=f' {self.primary_url}/, ,{self.primary_url}/chat/completions,{self.backup_url},',
                            model='first,first,second')
@@ -353,9 +380,7 @@ class EnhancerFailoverTests(TestCase):
             server.outcomes.update(first=503, second=429)
         record = mock.Mock()
         job, submitted = self.run_job(record_attempt=record)
-        self.assertEqual(submitted, [job.id])
-        self.assertTrue(job.request_metadata['prompt_preprocess']['enhancement_fallback'])
-        self.assertEqual(job.parameters['prompt'], 'raw')
+        self.assert_rewrite_failure(job, submitted)
         self.assertEqual([(port, model) for port, _, _, model in self.request_log],
                          [(s.server_port, m) for m in ('first', 'second') for s in (self.server, self.backup)])
         self.assertEqual(record.call_args_list, [mock.call('dfr_high_quality', model, 'failed')
@@ -478,13 +503,11 @@ class EnhancerFailoverTests(TestCase):
         for name in self.cfg.models:
             self.assertIn(name + ':', str(ctx.exception))
 
-    def test_generation_falls_back_only_after_all_models_failed(self):
+    def test_generation_fails_only_after_all_models_failed(self):
         self.server.outcomes.update(first=503, second='', third=429)
         job, submitted = self.run_job()
         self.assertEqual(self.models_called(), ['first', 'second', 'third'])
-        self.assertEqual(submitted, [job.id])
-        self.assertEqual(job.parameters['prompt'], 'raw')
-        self.assertTrue(job.request_metadata['prompt_preprocess']['enhancement_fallback'])
+        self.assert_rewrite_failure(job, submitted)
 
     def test_generation_audit_records_selected_model_without_fallback(self):
         job, submitted = self.run_job()
@@ -495,7 +518,7 @@ class EnhancerFailoverTests(TestCase):
         self.assertEqual(audit['model'], 'second')
         self.assertFalse(audit['enhancement_fallback'])
 
-    def test_single_internal_model_connection_failure_submits_original(self):
+    def test_single_internal_model_connection_failure_blocks_submission(self):
         with socket.socket() as unavailable:
             unavailable.bind(('127.0.0.1', 0))
             self.cfg = replace(self.cfg, model='Qwen3.6-35B-A3B',
@@ -503,11 +526,9 @@ class EnhancerFailoverTests(TestCase):
             with mock.patch.object(preprocess, '_open_stream', wraps=preprocess._open_stream) as request:
                 job, submitted = self.run_job()
         self.assertEqual([call.args[3] for call in request.call_args_list], [self.cfg.chat_url])
-        self.assertEqual(submitted, [job.id])
-        self.assertEqual(job.parameters['prompt'], 'raw')
-        self.assertTrue(job.request_metadata['prompt_preprocess']['enhancement_fallback'])
+        self.assert_rewrite_failure(job, submitted)
 
-    def test_single_internal_model_invalid_msr_submits_original(self):
+    def test_single_internal_model_invalid_msr_blocks_submission(self):
         from app.workflows.msr_two_stages import MSRParameters
 
         self.cfg = replace(self.cfg, model='Qwen3.6-35B-A3B')
@@ -519,11 +540,13 @@ class EnhancerFailoverTests(TestCase):
             job, submitted = self.run_job('msr_two_stages', params)
         self.assertEqual(self.request_log, [
             (self.server.server_port, '/v1/chat/completions', None, self.cfg.model)])
-        self.assertEqual(submitted, [job.id])
-        self.assertEqual(job.parameters['prompt'], 'raw')
-        audit = job.request_metadata['prompt_preprocess']
-        self.assertTrue(audit['enhancement_fallback'])
-        self.assertIn("omitted required keys", audit['enhancement_error'])
+        self.assert_rewrite_failure(job, submitted)
+
+    def assert_rewrite_failure(self, job, submitted):
+        self.assertEqual(submitted, [])
+        self.assertEqual(job.status, 'failed')
+        self.assertEqual(job.error, {'code': 'server_error', 'message': '输入内容不合法，请修改提示词后重试'})
+        self.assertFalse(job.request_metadata['prompt_preprocess']['enhancement_fallback'])
 
     def run_job(self, name='dfr_high_quality', parameters=None, *, settings=None, record_attempt=None):
         from phanmovie_service.job_preprocess import preprocess_then_submit

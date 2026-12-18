@@ -78,8 +78,8 @@ All fields in `parameters` are optional. The two-stage workflows are `ti2vid_two
 
 | Field | Type | Purpose | Values and defaults |
 | --- | --- | --- | --- |
-| `preprocess_prompt` | boolean | Preprocess the prompt. To also skip background detection, set top-level `background_image` to `skipped`. | `true` |
-| `enhance_prompt` | boolean | Enable in-model enhancement for both two-stage workflows and `dfr_msr`. | `false` |
+| `preprocess_prompt` | boolean | Accepted for compatibility. The Server always rewrites the prompt, even when this is `false`. Set `background_image` to `skipped` to skip only background detection. | `true` |
+| `enhance_prompt` | boolean | Controls additional in-model enhancement for both two-stage workflows and `dfr_msr`. This is independent of the required Server rewrite. | `false` |
 | `negative_prompt` | string | Negative prompt for both two-stage workflows | Workflow preset |
 | `num_inference_steps` | integer | First-stage sampling steps for both two-stage workflows | 30 |
 | `video_cfg` | number | Video CFG guidance strength | 3 for both two-stage workflows |
@@ -212,7 +212,11 @@ curl --location "${BASE_URL}/api/v3/contents/generations/tasks/${TASK_ID}"
 
 Tasks expire 24 hours after creation by default. Request archiving is enabled by default and archived inputs expire independently of the task. See [retention and archive settings](env.md#service-settings).
 
-To trace a prompt rewrite, generate a random value and send it in `X-Phanmovie-Prompt-Trace` on both submission and subsequent polls. After rewriting, `metadata.prompt_preprocess` contains `enhanced_prompt` and a boolean `enhancement_fallback`. If the service falls back to the original prompt, the flag is `true` and `enhanced_prompt` is `null`. The object is omitted during ordinary polling and while rewriting is incomplete.
+### Prompt rewriting
+
+Every V3 task needs a valid rewrite before GPU execution. If an enhancer returns `[NSFW]`, the Server stops immediately without trying another model. If no enhancer is configured or all attempts fail, the task also fails before GPU submission. Polling returns `status: failed`, `error.code: server_error` and the message `输入内容不合法，请修改提示词后重试` in all of these cases. This message alone cannot distinguish a refusal from an unavailable enhancer.
+
+To trace a rewrite, generate a random value and send it in `X-Phanmovie-Prompt-Trace` on both submission and subsequent polls. A successful rewrite includes `metadata.prompt_preprocess.enhanced_prompt` and sets `enhancement_fallback` to `false`. Ordinary polls and failed rewrites omit `metadata.prompt_preprocess`.
 
 ### Task lifecycle
 

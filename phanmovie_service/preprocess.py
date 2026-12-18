@@ -11,7 +11,8 @@ candidate models or endpoints, partial answers from failed attempts are discarde
 PHANMOVIE_ENHANCER_PRIMARY_BASE_URL enables the private model. The external
 models configured with PHANMOVIE_ENHANCER_BASE_URL and PHANMOVIE_ENHANCER_MODEL
 run first by default. Set PHANMOVIE_ENHANCER_EXTERNAL_FIRST=false to try the
-private model first. Generation uses the original prompt if all fail.
+private model first. An explicit refusal stops all attempts. A valid rewrite
+is required for generation.
 
 The enhancer host is usually only reachable through an outbound proxy, which may
 be SOCKS5 (``socks5h://``). Transport therefore uses ``urllib3`` (whose SOCKS
@@ -55,6 +56,28 @@ DEFAULT_SYSTEM_PROMPT = (
 
 class PreprocessError(RuntimeError):
     """The selected preprocessor could not produce a prompt."""
+
+
+class _PromptRejected(PreprocessError):
+    """A model refusal is terminal across all endpoints and models."""
+
+
+_REFUSAL_MARKER = "[NSFW]"
+
+
+def check_rewrite(text: str) -> None:
+    if _REFUSAL_MARKER in text:
+        raise _PromptRejected("prompt enhancer refused the request")
+
+
+def _checked_output(chunks: Iterator[str]) -> Iterator[str]:
+    # Check across SSE deltas before any MSR parsing or endpoint failover.
+    tail = ""
+    for piece in chunks:
+        window = tail + piece
+        check_rewrite(window)
+        tail = window[-(len(_REFUSAL_MARKER) - 1):]
+        yield piece
 
 
 class _EndpointUnavailable(PreprocessError):
@@ -236,6 +259,8 @@ def run_with_models(
             logger.warning("enhancer model %s failed: %s", candidate.model, exc)
             if candidate.on_attempt:
                 candidate.on_attempt(candidate.model, "failed")
+            if isinstance(exc, _PromptRejected):
+                raise
         else:
             if candidate.on_attempt:
                 candidate.on_attempt(candidate.model, "succeeded")
@@ -551,7 +576,8 @@ def _response_chunks(
 
             ctype = (resp.headers.get("content-type") or "").lower()
             if "text/event-stream" in ctype:
-                yield from _iter_sse_deltas(resp, require_completion=require_completion, details=details)
+                deltas = _iter_sse_deltas(resp, require_completion=require_completion, details=details)
+                yield from _checked_output(deltas)
                 return
             try:
                 obj = json.loads(resp.read().decode("utf-8", errors="replace"))
@@ -567,6 +593,7 @@ def _response_chunks(
                 raise PreprocessError(f"enhancer error: {obj['error'].get('message') or obj['error']}")
             text = _json_content(obj)
             if text:
+                check_rewrite(text)
                 yield text
     except (ValueError, TypeError, AttributeError, IndexError) as exc:
         raise PreprocessError(f"prompt enhancer returned an invalid response: {exc}") from exc
@@ -799,6 +826,7 @@ __all__ = [
     "PREPROCESSORS",
     "PreprocessError",
     "chat_once",
+    "check_rewrite",
     "config_from_settings",
     "enhance",
     "enhance_with_model",

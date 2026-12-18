@@ -17,6 +17,8 @@ random credentials and a persistent volume. If your default StorageClass cannot
 provision both volumes, set `database.standalone.storageClass` for the database
 (ReadWriteOnce) and `sharedStorage.storageClass` for the output files (ReadWriteMany).
 
+Configure a [prompt enhancer](../env.md#prompt-enhancement) in `server.enhancerEnv` for each pool. The [Qwen4 example](qwen4/README.md#3-connect-phanmovie) shows how to reference a Kubernetes Secret.
+
 Place [the required files](../env.md#model-files) directly under the model directory,
 including the Phai-M1 transformer specified by `PHANMOVIE_TRANSFORMER`. Set `executor.nodeSelector`
 if only some GPU nodes have those files. Follow the [Helm install command](../README.md#kubernetes-deployment).
@@ -50,6 +52,8 @@ The first `db` or `up` command generates a database password and internal token 
 ## Start the full service
 
 Configure the NVIDIA container runtime on a Linux x86-64 host. Prepare the [model files](../env.md#model-files) under `/mnt/models`. If the weights are in a subdirectory, set `PHANMOVIE_MODEL_ROOT` to its absolute path.
+
+The standalone launcher uses `deploy/compose.yaml`. Add `env_file: ./enhancer.env` under `services.server` alongside `environment` in your local copy. Put the [enhancer settings](../env.md#prompt-enhancement) in `deploy/enhancer.env` and restrict the file to its owner. Use an endpoint reachable from the Server container. A healthy deployment can still reject every task if the enhancer is missing.
 
 ```bash
 export PHANMOVIE_MODELS_DIR=/mnt/models

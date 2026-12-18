@@ -2,7 +2,6 @@
 
 from contextlib import contextmanager
 import logging
-import traceback
 from typing import Any
 
 from phanmovie_service import preprocess
@@ -71,10 +70,6 @@ def preprocess_then_submit(
         return
 
     original_prompt = params.prompt
-    enhanced_prompt_for_record = ""
-    enhancement_fallback = False
-    enhancement_error = ""
-    request_metadata: dict[str, Any] = {}
 
     @contextmanager
     def local_enhancer_request():
@@ -105,6 +100,10 @@ def preprocess_then_submit(
             on_attempt=on_attempt,
             request_scope=enhancer_request or local_enhancer_request,
         )
+        # Also check the final prompt after decoding and assembling MSR fields.
+        preprocess.check_rewrite(enhanced)
+        if not enhanced.strip():
+            raise preprocess.PreprocessError("prompt enhancer returned an empty prompt")
         layout = info.get("reference_layout")
         if layout is not None:
             sources = list(params.reference_images)
@@ -119,30 +118,19 @@ def preprocess_then_submit(
                 updates[f"audio_ref{new_slot}"] = uri
             # Validate before committing either the layout or rewritten prompt.
             params = workflow.parameters_class.model_validate({**params.model_dump(), **updates})
-    except preprocess.PreprocessError as e:
-        # Fall back to the raw prompt: never block a generation on the enhancer.
-        # Task metadata records enhancement_fallback=true.
-        enhancement_error = "".join(traceback.format_exception(type(e), e, e.__traceback__))
-        logger.warning(
-            "prompt enhancement failed, submitting original prompt job_id=%s pool=%s\n%s",
-            job_id, workflow_name, enhancement_error,
-        )
-        enhancement_fallback = True
-    except Exception:  # pragma: no cover - defensive: any other failure must not hang the job
-        logger.exception("prompt enhancement raised unexpectedly for %s", job_id)
-        enhancement_fallback = True
-        enhancement_error = traceback.format_exc()
-    else:
-        params = params.model_copy(update={"prompt": enhanced})
-        enhanced_prompt_for_record = enhanced
-        request_metadata["prompt_preprocess"] = info
+    except Exception:
+        logger.exception("prompt enhancement failed job_id=%s pool=%s", job_id, workflow_name)
+        job_store.mark_failed(job_id, "输入内容不合法，请修改提示词后重试")
+        return
+
+    params = params.model_copy(update={"prompt": enhanced})
 
     if getattr(params, "auto_classify_background", False):
         # No trustworthy classification: retain original order and existing four-subject cap.
         sources = params.reference_images
         params = workflow.parameters_class.model_validate({**params.model_dump(),
             "auto_classify_background": False, "reference_images": sources[:4]})
-        request_metadata.setdefault("prompt_preprocess", {}).update({
+        info.update({
             "background_detection_fallback": True,
             "discarded_input_indices": list(range(5, len(sources) + 1)),
         })
@@ -150,13 +138,13 @@ def preprocess_then_submit(
     # Persist the rewritten parameters + audit fields. The dispatcher reads
     # these from the job at pick-time via ``job.parameters``.
     job_store.set_parameters(job_id, params.model_dump(mode="json"))
-    request_metadata.setdefault("prompt_preprocess", {}).update({
+    info.update({
         "original_prompt": original_prompt,
-        "enhanced_prompt": enhanced_prompt_for_record,
-        "enhancement_fallback": enhancement_fallback,
-        "enhancement_error": enhancement_error,
+        "enhanced_prompt": enhanced,
+        "enhancement_fallback": False,
+        "enhancement_error": "",
     })
-    job_store.set_request_metadata(job_id, request_metadata)
+    job_store.set_request_metadata(job_id, {"prompt_preprocess": info})
 
     job_store.set_stage(job_id, None)
     job = job_store.get(job_id)

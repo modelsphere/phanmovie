@@ -4,6 +4,8 @@
 
 Phanmovie exposes an asynchronous API for Phai-M1. Submit a prompt, keyframes or reference media, then poll the task ID to download an MP4 with audio.
 
+**Configure a [prompt enhancer](env.md#prompt-enhancement) before submitting tasks.** Every workflow requires a successful rewrite, even when the client sends `preprocess_prompt=false`. A refusal or exhausted retries end the task before GPU execution.
+
 **Images and audio must be Base64-encoded.** If your inputs come from URLs, download and encode them in the client or upstream gateway. Phanmovie rejects remote media URLs.
 
 | Input | Workflow | Use |
@@ -19,7 +21,7 @@ Phanmovie exposes an asynchronous API for Phai-M1. Submit a prompt, keyframes or
 
 Use a Linux host with two NVIDIA GPUs, GPU support in Docker Engine, Docker Compose v2 with `up --wait` support, and OpenSSL. Download [Phai-M1](https://modelscope.cn/models/PhaiModelLab/Phai-M1) and arrange the files for `ti2vid_two_stages` as shown in the [model file list](env.md#model-files). The startup script checks file paths and sizes. It does not download weights.
 
-Run these commands from the repository root. The defaults use GPUs 0 and 1 and read weights directly from the specified directory.
+First [configure the Server's enhancer in Compose](deploy/README.md#start-the-full-service). Run these commands from the repository root. The defaults use GPUs 0 and 1 and read weights directly from the specified directory.
 
 ```bash
 PHANMOVIE_MODELS_DIR=/mnt/models ./deploy/standalone.sh up
@@ -68,7 +70,7 @@ To use the packaged chart and its matching example, extract it with
 `helm pull modelsphere/phanmovie --version 0.1.0 --untar --untardir ./charts`
 and set `chart=./charts/phanmovie` in the command above.
 
-[Pool autoscaling](https://github.com/modelsphere/helm-charts/tree/main/charts/phanmovie#autoscaling), [gateway routing](https://github.com/modelsphere/helm-charts/tree/main/charts/phanmovie#modelroute) and the separate [Qwen4 prompt enhancement service](deploy/qwen4/README.md) are optional and disabled by default.
+[Pool autoscaling](https://github.com/modelsphere/helm-charts/tree/main/charts/phanmovie#autoscaling) and [gateway routing](https://github.com/modelsphere/helm-charts/tree/main/charts/phanmovie#modelroute) are optional and disabled by default. Configure a compatible enhancer in `server.enhancerEnv` or [connect a Qwen4 service](deploy/qwen4/README.md#3-connect-phanmovie).
 
 ## CPU tests
 
@@ -113,7 +115,7 @@ export PHANMOVIE_DEVICES=0,1
 mkdir -p "$PHANMOVIE_SHARED_DIR"
 ```
 
-In `cluster.env`, set `PHANMOVIE_DATABASE_URL` and a shared `PHANMOVIE_INTERNAL_TOKEN`. Generate the token with `openssl rand -hex 32`. Check that the model paths match the container mounts. For the layout above, set `PHANMOVIE_MODEL_ROOT=/mnt/models` in `cluster.env`. Use literal values in Docker environment files because references to other variables will not expand.
+In `cluster.env`, set `PHANMOVIE_DATABASE_URL`, a shared `PHANMOVIE_INTERNAL_TOKEN` and the [prompt enhancement settings](env.md#prompt-enhancement). Generate the token with `openssl rand -hex 32`. Check that the model paths match the container mounts. For the layout above, set `PHANMOVIE_MODEL_ROOT=/mnt/models` in `cluster.env`. Use literal values in Docker environment files because references to other variables will not expand.
 
 ### 3. Start the services and submit a task
 
