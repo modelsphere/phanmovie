@@ -165,6 +165,11 @@ class ClusterTest(unittest.TestCase):
             self.store, self.store.claim(["prepare"]), self.cfg, discover_workflows()
         )
 
+    def prepare_with_rewrite(self):
+        """Run real preparation with a local rewrite for GPU and storage tests."""
+        with patch("phanmovie_service.preprocess.run_for_job", return_value=("A cat outdoors.", {})):
+            self.prepare()
+
     def expire(self, task):
         with self.store.db() as conn:
             conn.execute(
@@ -282,7 +287,7 @@ class ClusterTest(unittest.TestCase):
         task = self.submit()
         self.assertFalse(archive_dir(self.store.get(task)).exists())
         with patch("phanmovie_service.prepare.save_rewrite") as save:
-            self.prepare()
+            self.prepare_with_rewrite()
         save.assert_not_called()
         job = self.store.get(task)
         self.assertEqual(job.status, "queued")
@@ -454,7 +459,7 @@ class ClusterTest(unittest.TestCase):
             engine.runner, "_execute_job_on_gpu", side_effect=generate
         ) as work:
             task = self.submit()
-            self.prepare()
+            self.prepare_with_rewrite()
             stop = threading.Event()
             worker = threading.Thread(target=self.scheduler.tick, args=(stop,))
             worker.start()
@@ -484,7 +489,7 @@ class ClusterTest(unittest.TestCase):
     def test_takeover_recovers_missing_execution_even_if_put_response_was_lost(self):
         for accepted in (True, False):
             task = self.submit()
-            self.prepare()
+            self.prepare_with_rewrite()
             row = self.store.claim(["ready"])
             self.store.update(
                 row,
@@ -542,7 +547,7 @@ class ClusterTest(unittest.TestCase):
         from app.cluster.store import LostLease
 
         task = self.submit()
-        self.prepare()
+        self.prepare_with_rewrite()
         initial = self.store.claim(["ready"])
         attempt = uuid4()
         self.store.update(initial, phase="execute", backend=self.scheduler.backend,
@@ -591,7 +596,7 @@ class ClusterTest(unittest.TestCase):
         ]:
             with self.subTest(message=message):
                 task = self.submit()
-                self.prepare()
+                self.prepare_with_rewrite()
                 row = self.store.claim(["ready"])
                 attempt = uuid4()
                 self.store.update(row, phase="execute", attempt=attempt, accepted=True,
@@ -935,7 +940,7 @@ class ClusterTest(unittest.TestCase):
         from phanmovie_service.service import api
 
         task = self.submit()
-        self.prepare()
+        self.prepare_with_rewrite()
         with self.store.db() as conn:
             conn.execute("UPDATE pm_jobs SET expires=0 WHERE id=%s", (task,))
         scratch = self.store.root / "_scratch" / task
@@ -1033,28 +1038,27 @@ class ClusterTest(unittest.TestCase):
                 for result, count in zip(("rewritten", "fallback"), expected):
                     self.assertIn(f'phanmovie_prompt_rewrites_total{{pool="{pool}",result="{result}"}} {count}', lines)
 
-        self.submit()  # Rewrite disabled.
-        self.prepare()
-        self.request["parameters"]["preprocess_prompt"] = True
-        self.submit()
+        task = self.submit()
         assert_counts(0, 0)
         with patch("phanmovie_service.preprocess.run_for_job", side_effect=PreprocessError("unavailable")):
             self.prepare()
-        assert_counts(0, 1)
+        self.assertEqual(self.store.get(task).status, "failed")
+        self.assertIsNone(self.store.claim(["ready"]))
+        assert_counts(0, 0)
 
         self.submit()
         with patch("phanmovie_service.preprocess.run_for_job", return_value=("rewritten prompt", {})):
             # A later preparation failure still commits the completed rewrite.
             with patch("phanmovie_service.prepare.freeze_inputs", side_effect=ValueError("invalid input")):
                 self.prepare()
-        assert_counts(1, 1)
+        assert_counts(1, 0)
         self.store.migrate()
         with self.store.db() as conn:
             conn.execute("UPDATE pm_jobs SET expires=0")
         self.store.clean()
-        assert_counts(1, 1)
+        assert_counts(1, 0)
 
-    def test_model_attempts_and_jobs_using_original_prompt_are_counted_separately(self):
+    def test_model_attempts_and_required_rewrite_outcomes_are_counted_separately(self):
         from flask import Flask, request
         from phanmovie_service.service import api
 
@@ -1095,15 +1099,11 @@ class ClusterTest(unittest.TestCase):
         before = counts()
         self.assertEqual(before[attempt(local_model, 'failed')], 0)
         self.assertEqual(before[attempt(remote_model, 'succeeded')], 0)
-        self.submit()
-        self.prepare()
-        self.assertEqual(counts(), before)
-        self.assertEqual(calls, [])
-
-        self.request["parameters"]["preprocess_prompt"] = True
+        # Even a queued request with preprocess_prompt=False must be rewritten.
         task = self.submit()
         self.prepare()
         self.assertEqual(calls, [('gateway', remote_model)])
+        self.assertTrue(self.store.get(task).parameters['preprocess_prompt'])
         self.assertEqual(self.store.get(task).request_metadata['prompt_preprocess']['model'], remote_model)
         first = counts()
         self.assertEqual((first[rewritten], first[original]), (1, 0))
@@ -1122,19 +1122,21 @@ class ClusterTest(unittest.TestCase):
         responses['direct'] = 503
         task = self.submit()
         self.prepare()
-        self.assertEqual(self.store.get(task).parameters['prompt'], 'A cat.')
-        self.assertTrue(self.store.get(task).request_metadata['prompt_preprocess']['enhancement_fallback'])
+        job = self.store.get(task)
+        self.assertEqual(job.status, 'failed')
+        self.assertFalse(job.request_metadata['prompt_preprocess']['enhancement_fallback'])
         failed = counts()
         self.assertEqual(calls[3:], [('gateway', remote_model), ('direct', local_model)])
-        self.assertEqual((failed[rewritten], failed[original]), (2, 1))
+        self.assertEqual((failed[rewritten], failed[original]), (2, 0))
         self.assertEqual(failed[attempt(local_model, 'failed')], 1)
         self.assertEqual((failed[attempt(remote_model, 'failed')], failed[attempt(remote_model, 'succeeded')]), (2, 1))
 
         self.cfg = replace(self.cfg, enhancer_primary_base_url='', enhancer_base_url='')
-        self.submit()
+        task = self.submit()
         self.prepare()
+        self.assertEqual(self.store.get(task).status, 'failed')
         self.assertEqual(len(calls), 5)
-        self.assertEqual(counts(), {**failed, original: 2})
+        self.assertEqual(counts(), failed)
 
     def test_scaling_metrics_include_older_revisions_in_the_same_pool(self):
         from phanmovie_service.service import api
@@ -1232,7 +1234,7 @@ class ClusterTest(unittest.TestCase):
         from app.cluster.attempts import attempt_dir
 
         task = self.submit()
-        self.prepare()
+        self.prepare_with_rewrite()
         row = self.store.claim(["ready"])
         attempt = uuid4()
         self.store.update(
@@ -1280,7 +1282,7 @@ class ClusterTest(unittest.TestCase):
         from psycopg_pool import PoolTimeout
 
         task = self.submit()
-        self.prepare()
+        self.prepare_with_rewrite()
         row = self.store.claim(["ready"])
         attempt = uuid4()
         self.store.update(

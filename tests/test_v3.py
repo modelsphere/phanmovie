@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import tempfile
 import threading
+import time
 from types import SimpleNamespace
 from unittest import TestCase, mock
 
@@ -79,6 +80,16 @@ class V3Tests(TestCase):
 
     def post(self, body):
         return self.client.post(BASE, json=body, headers=self.headers)
+
+    def wait_for_failure(self, task_id):
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            result = self.client.get(BASE + '/' + task_id, headers=self.headers)
+            self.assertEqual(result.status_code, 200)
+            if result.json['status'] == 'failed':
+                return result.json
+            time.sleep(0.01)
+        self.fail('Task did not report failure')
 
     def test_text_submit_status_success_and_public_download(self):
         response = self.post(self.body(seed=42, fps=30))
@@ -305,17 +316,17 @@ class V3Tests(TestCase):
         self.assertEqual(job.request_metadata['prompt_preprocess']['reference_layout']['input_to_slot'], {'2': 1, '1': 2})
         self.assertEqual(self.enhance_mock.call_count, 1)
 
-    def test_background_skipped_with_enhancement_disabled_never_calls_enhancer(self):
+    def test_background_skipped_still_requires_enhancement(self):
         response = self.post(self.body(background_image='skipped', content=[
             {'type': 'text', 'text': 'a cat'},
             {'type': 'image_url', 'image_url': reference_png()},
         ], parameters={'preprocess_prompt': False}))
         self.assertEqual(response.status_code, 200, response.json)
         self.assertTrue(self.submitted.wait(2))
-        self.enhance_mock.assert_not_called()
+        self.enhance_mock.assert_called_once()
         self.assertIsNone(self.captured[-1].parameters['background_image'])
 
-    def test_joint_classification_failure_preserves_original_prompt_order_and_audio(self):
+    def test_joint_classification_failure_blocks_submission(self):
         from phanmovie_service.preprocess import PreprocessError
         self.enhance_mock.side_effect = PreprocessError('all models failed')
         images = [reference_png(i) for i in range(1, 6)]
@@ -323,26 +334,21 @@ class V3Tests(TestCase):
             {'type': 'image_url', 'image_url': image} for image in images
         ] + [{'type': 'audio_url', 'audio_url': 'dm9pY2U='}]))
         self.assertEqual(response.status_code, 200, response.json)
-        self.assertTrue(self.submitted.wait(2))
-        job = self.captured[-1]
-        self.assertEqual([Path(p).read_bytes() for p in job.parameters['reference_images']],
-                         [png_bytes(i) for i in range(1, 5)])
-        self.assertEqual(job.parameters['prompt'], 'Image1 speaks with Audio1')
-        self.assertEqual(Path(job.parameters['audio_ref1']).read_bytes(), b'voice')
-        self.assertIsNone(job.parameters['background_image'])
-        info = job.request_metadata['prompt_preprocess']
-        self.assertTrue(info['enhancement_fallback'])
-        self.assertTrue(info['background_detection_fallback'])
+        result = self.wait_for_failure(response.json['id'])
+        self.assertFalse(self.submitted.is_set())
+        self.assertEqual(result['error'], {'code': 'server_error', 'message': '输入内容不合法，请修改提示词后重试'})
+        self.assertNotIn('errormsg', result)
+        job = self.app.extensions['job_store'].get(response.json['id'])
+        self.assertFalse(job.request_metadata['prompt_preprocess']['enhancement_fallback'])
         archive = archive_dir(job)
         rewrite = json.loads((archive / 'rewrite.json').read_text())
-        self.assertTrue(rewrite['enhancement_fallback'])
+        self.assertFalse(rewrite['enhancement_fallback'])
         self.assertIsNone(rewrite['enhanced_prompt'])
-        self.assertEqual(rewrite['effective_prompt'], job.parameters['prompt'])
         record = json.loads((archive / 'request.json').read_text())
         self.assertTrue(all(set(image) == {'role', 'file'} for image in record['images']))
         self.assertEqual([(archive / image['file']).read_bytes() for image in record['images']],
                          [base64.b64decode(image) for image in images])
-        self.assertEqual(info['discarded_input_indices'], [5])
+        self.assertEqual(Path(job.parameters['audio_ref1']).read_bytes(), b'voice')
 
     def test_automatic_background_preserves_audio_on_two_subjects(self):
         from phanmovie_service.preprocess_msr import _parse_auto_background
@@ -625,16 +631,8 @@ class V3Tests(TestCase):
             self.assertEqual(self.client.get(BASE + '/' + response.json['id'], headers=self.headers).json['status'], 'queued')
             release.set()
             self.assertTrue(done.wait(2))
-        # Wait for the short background handler to record the failure.
-        import time
-        for _ in range(100):
-            result = self.client.get(BASE + '/' + response.json['id'], headers=self.headers)
-            if result.json['status'] == 'failed':
-                break
-            time.sleep(0.01)
-        self.assertEqual(result.status_code, 200)
-        self.assertEqual(result.json['status'], 'failed')
-        self.assertEqual(result.json['error'], {
+        result = self.wait_for_failure(response.json['id'])
+        self.assertEqual(result['error'], {
             'code': 'server_error', 'message': 'invalid image data',
         })
 
@@ -726,8 +724,8 @@ class V3Tests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(self.submitted.wait(2))
         job = self.captured[0]
-        self.assertFalse(job.parameters['preprocess_prompt'])
-        self.enhance_mock.assert_not_called()
+        self.assertTrue(job.parameters['preprocess_prompt'])
+        self.enhance_mock.assert_called_once()
         self.assertEqual(job.parameters['height'] % 128, 0)
         stage = self.client.get(BASE + '/' + job.id, headers=self.headers).json
         self.assertIn('progress', stage)

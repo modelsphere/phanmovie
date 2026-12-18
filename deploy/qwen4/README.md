@@ -49,11 +49,11 @@ helm template movie "${VIDEO_CHART:-../helm-charts/charts/phanmovie}" -n video -
 
 Use this offline render only to inspect configuration. With the default CloudNativePG settings, Helm cannot read the password offline and omits the database Secret. For deployment, add `-f deploy/qwen4/client.yaml` to your usual cluster-connected `helm upgrade --install` command.
 
-The overlay passes `http://qwen4:8050/v1` and the model name only to the Server in each pool. By default, the Server tries Qwen4 first. To try other configured endpoints first and keep Qwen4 as a fallback, set `PHANMOVIE_ENHANCER_EXTERNAL_FIRST` to the string `"true"`. If all endpoints fail, the Server uses the original prompt.
+The overlay passes `http://qwen4:8050/v1` and the model name only to the Server in each pool. By default, the Server tries Qwen4 first. To try other configured endpoints first and keep Qwen4 as a fallback, set `PHANMOVIE_ENHANCER_EXTERNAL_FIRST` to the string `"true"`. A response containing `[NSFW]` stops all further attempts. If no model returns a valid rewrite, the task fails before GPU execution.
 
 Direct Qwen4 calls and external calls each have a 60-second read timeout. Adjust them with `PHANMOVIE_ENHANCER_PRIMARY_TIMEOUT_S` and `PHANMOVIE_ENHANCER_TIMEOUT_S` respectively. Each fallback request has its own timeout.
 
-For an authenticated Qwen4 endpoint, add the following to your Phanmovie values. Create the referenced Secret key in the Phanmovie namespace before upgrading. Store the raw token without the `Bearer` prefix. The Server uses `PHANMOVIE_ENHANCER_API_KEY` only for the external endpoint. See [prompt enhancement settings](../../env.md#optional-prompt-enhancement).
+For an authenticated Qwen4 endpoint, add the following to your Phanmovie values. Create the referenced Secret key in the Phanmovie namespace before upgrading. Store the raw token without the `Bearer` prefix. The Server uses `PHANMOVIE_ENHANCER_API_KEY` only for the external endpoint. See [prompt enhancement settings](../../env.md#prompt-enhancement).
 
 ```yaml
 server:

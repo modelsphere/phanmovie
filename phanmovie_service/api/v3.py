@@ -14,7 +14,6 @@ from psycopg.errors import LockNotAvailable, QueryCanceled
 from psycopg_pool import PoolTimeout
 from werkzeug.exceptions import BadRequest, UnsupportedMediaType
 
-from phanmovie_service import preprocess
 from app.media import decode_inline_asset
 from phanmovie_service.job_preprocess import preprocess_then_submit
 from phanmovie_router.protocol import REFERENCE_WORKFLOWS, TASKS, media_payload, v3_workflow
@@ -25,7 +24,7 @@ MODEL = 'phan-m1'
 OUTPUT_DOWNLOAD_PATH = '/download/output/'
 PROMPT_TRACE_HEADER = 'X-Phanmovie-Prompt-Trace'
 # First/last-frame requests may omit the text block; this stands in for it so the
-# prompt enhancer (or, with it disabled, the model itself) still gets a prompt.
+# prompt enhancer still gets a prompt.
 FLI_DEFAULT_PROMPT = (
     'A continuous single shot smoothly connects the starting image to the ending image. '
     'The subject moves naturally toward the final pose and position, preserving identity, '
@@ -271,16 +270,15 @@ def _process(job_id, params, workflow, settings, store, supervisor_fn, *, record
             if params.get(field):
                 params[field] = _stage_asset(params[field], 'audio', job.work_dir)
         validated = workflow.parameters_class.model_validate(params)
-        store.set_parameters(job_id, validated.model_dump(mode='json'))
+        # Enforce enhancement here, including requests queued with preprocessing disabled.
+        validated.preprocess_prompt = True
+        parameters = validated.model_dump(mode='json')
+        store.set_parameters(job_id, parameters)
         store.set_request_metadata(job_id, {'v3': metadata})
-        if (validated.preprocess_prompt or getattr(validated, "auto_classify_background", False)) and preprocess.supports(workflow.name):
-            preprocess_then_submit(job_id, workflow.name, validated.model_dump(mode='json'),
-                                    settings=settings, job_store=store, workflow=workflow,
-                                    supervisor_fn=supervisor_fn, record_attempt=record_attempt,
-                                    enhancer_request=enhancer_request)
-        else:
-            store.set_stage(job_id, None)
-            supervisor_fn().submit(store.get(job_id))
+        preprocess_then_submit(job_id, workflow.name, parameters,
+                               settings=settings, job_store=store, workflow=workflow,
+                               supervisor_fn=supervisor_fn, record_attempt=record_attempt,
+                               enhancer_request=enhancer_request)
     except Exception as exc:
         store.mark_failed(job_id, str(exc))
 

@@ -653,6 +653,7 @@ class GenerationEnhancementTests(unittest.TestCase):
         })
 
     def test_video_submission_msr_preprocess_reaches_enhancer(self):
+        _FakeLLM.json_response = json.dumps({"Image1": "a man", "enhanced_prompt": "Image1 walks."})
         resp = self._submit_msr("a man walks")
         self.assertEqual(resp.status_code, 200, resp.get_data(as_text=True))
         # enhancer ran (payload shape is MSR multipart w/ JSON response_format)
@@ -695,26 +696,20 @@ class GenerationEnhancementTests(unittest.TestCase):
         self.assertEqual(record["enhancement_error"], "")
 
     def test_prompt_audit_in_task_metadata_when_enhancer_fails(self):
-        resp = self._submit_msr("fallback case")
+        resp = self._submit_msr("invalid rewrite")
         self.assertEqual(resp.status_code, 200, resp.get_data(as_text=True))
         task_id = resp.get_json()["id"]
         record_path = os.path.join(self._tmp.name, f"{task_id}.json")
 
-        def record_flags_fallback() -> bool:
-            with open(record_path, encoding="utf-8") as fh:
-                return bool(json.load(fh)["request_metadata"]["prompt_preprocess"]["enhancement_fallback"])
-
-        self._wait_for(record_flags_fallback)
+        self._wait_for(lambda: self.app.extensions["job_store"].get(task_id).status == "failed")
         with open(record_path, encoding="utf-8") as fh:
-            record = json.load(fh)["request_metadata"]["prompt_preprocess"]
-        self.assertEqual(record["original_prompt"], "fallback case")
+            job = json.load(fh)
+        record = job["request_metadata"]["prompt_preprocess"]
+        self.assertEqual(record["original_prompt"], "invalid rewrite")
+        self.assertFalse(record["enhancement_fallback"])
         self.assertEqual(record["enhanced_prompt"], "")
-        self.assertTrue(record["enhancement_fallback"])
-        # Traceback is captured for triage: identifies which parse step failed.
-        self.assertIn("PreprocessError", record["enhancement_error"])
-        self.assertIn("Traceback", record["enhancement_error"])
-        self.assertNotEqual(record["enhancement_error"].strip(), "")
-
+        self.assertFalse(self._fake_supervisor.submitted)
+        self.assertEqual(job["error"]["message"], "输入内容不合法，请修改提示词后重试")
 
 
 if __name__ == "__main__":
