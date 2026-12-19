@@ -139,6 +139,8 @@ def test_qwen4_client_matches_the_sglang_release():
     model = yaml.safe_load((CONFIG / "sglang.yaml").read_text())
     assert set(values) == {"server"}
     env = {key: spec["value"] for key, spec in values["server"]["enhancerEnv"].items()}
+    assert env["PHANMOVIE_ENHANCER_CONNECT_TIMEOUT_S"] == "10"
+    assert env["PHANMOVIE_ENHANCER_WRITE_TIMEOUT_S"] == "60"
     assert env["PHANMOVIE_ENHANCER_TIMEOUT_S"] == "60"
     assert env["PHANMOVIE_ENHANCER_PRIMARY_TIMEOUT_S"] == "60"
     cfg = config_from_settings(Settings(
