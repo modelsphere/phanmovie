@@ -66,7 +66,7 @@ class Executor:
             if not self.health()["ready"] or self.active is not None:
                 return 409
             try:
-                with self.store.db(timeout=2) as conn:
+                with self.store.db(timeout=4) as conn:
                     row = conn.execute(
                         """SELECT body FROM pm_jobs WHERE id=%s AND attempt=%s AND
                         token=%s AND COALESCE(pool,body->>'workflow_name')=%s AND phase='execute' AND lease>now()""",

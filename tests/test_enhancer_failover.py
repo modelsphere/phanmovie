@@ -85,6 +85,110 @@ class EnhancerFailoverTests(TestCase):
             'enhancer_base_url': self.backup_url, 'enhancer_model': 'first,second', **overrides,
         })
 
+    def test_external_timeouts_are_independent_of_primary(self):
+        from app import config
+
+        def timeouts(candidate):
+            return candidate.connect_timeout_s, candidate.write_timeout_s, candidate.timeout_s
+
+        env = {
+            'PHANMOVIE_ENHANCER_BASE_URL': self.primary_url,
+            'PHANMOVIE_ENHANCER_MODEL': 'external',
+            'PHANMOVIE_ENHANCER_PRIMARY_BASE_URL': self.backup_url,
+        }
+        with (
+            mock.patch.object(config, 'load_env', return_value=env),
+            mock.patch.object(config, '_SETTINGS_SINGLETON', None),
+        ):
+            external, primary = preprocess.config_from_settings(config.get_settings()).candidates()
+            self.assertEqual(timeouts(external), (10, 60, 60))
+            self.assertEqual(timeouts(primary), (10, 10, 60))
+            env.update(PHANMOVIE_ENHANCER_CONNECT_TIMEOUT_S='2.5', PHANMOVIE_ENHANCER_WRITE_TIMEOUT_S='45',
+                       PHANMOVIE_ENHANCER_TIMEOUT_S='1.5', PHANMOVIE_ENHANCER_PRIMARY_TIMEOUT_S='3',
+                       PHANMOVIE_ENHANCER_EXTERNAL_FIRST='false')
+            primary, external = preprocess.config_from_settings(config.get_settings(reload=True)).candidates()
+            self.assertEqual(timeouts(external), (2.5, 45, 1.5))
+            self.assertEqual(timeouts(primary), (3, 3, 3))
+
+    def test_invalid_external_timeouts_name_the_setting(self):
+        from app import config
+
+        for suffix in ('CONNECT_TIMEOUT_S', 'WRITE_TIMEOUT_S', 'TIMEOUT_S'):
+            key = 'PHANMOVIE_ENHANCER_' + suffix
+            for value in ('0', '-1', 'nan', 'inf', 'bad'):
+                with (
+                    self.subTest(key=key, value=value),
+                    mock.patch.object(config, 'load_env', return_value={key: value}),
+                ):
+                    with self.assertRaisesRegex(ValueError, key):
+                        config.get_settings(reload=True)
+
+    def test_https_write_timeout_is_local_to_each_manager(self):
+        from urllib3.connection import HTTPSConnection
+        from urllib3.contrib.socks import SOCKSHTTPSConnection
+
+        for proxy in ('', 'http://proxy:8080', 'https://proxy:8443', 'socks5h://proxy:1080'):
+            cfg = replace(self.cfg, proxy=proxy, write_timeout_s=12.5)
+            original = SOCKSHTTPSConnection if proxy.startswith('socks') else HTTPSConnection
+            with (
+                self.subTest(proxy=proxy),
+                preprocess._new_pool(cfg) as manager,
+                preprocess._new_pool(replace(cfg, write_timeout_s=cfg.connect_timeout_s)) as other,
+            ):
+                self.assertIs(other.pool_classes_by_scheme['https'].ConnectionCls, original)
+                conn = manager.connection_from_url('https://example.invalid')._new_conn()
+                self.assertIsInstance(conn, original)
+                # HTTPS has already established the tunnel and verified TLS before request().
+                conn.sock = mock.Mock()
+                conn.request('POST', '/', body=b'payload')
+                conn.sock.settimeout.assert_called_with(12.5)
+                conn.sock.sendall.assert_called_with(b'payload')
+                conn.close()
+
+    def test_socket_timeouts_fall_back_to_primary(self):
+        from urllib3.util import connection
+
+        cfg = preprocess.config_from_settings(self.private_first(
+            enhancer_external_first=True, enhancer_model='first', enhancer_primary_model='local',
+            enhancer_connect_timeout_s=0.75, enhancer_write_timeout_s=0.1, enhancer_timeout_s=0.25,
+        ))
+        self.server.outcomes['local'] = 'local answer'
+        connect = connection.create_connection
+        for phase, expected in [('connect', 0.75), ('write', 0.1), ('read', 0.25)]:
+            # Only the external connection stalls. The local fallback uses real HTTP.
+            client, peer = socket.socketpair()
+            with self.subTest(phase=phase), client, peer:
+                client.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+                sock = mock.Mock(wraps=client)
+                events = []
+
+                def dial(address, timeout, *args, **kwargs):
+                    if address[1] != self.backup.server_port:
+                        return connect(address, timeout, *args, **kwargs)
+                    events.append(('connect', timeout))
+                    if phase == 'connect':
+                        raise socket.timeout('connect timed out')
+                    client.settimeout(timeout)
+                    return sock
+
+                def send(data):
+                    events.append(('write', client.gettimeout()))
+                    client.sendall(data)
+
+                def response(*args, **kwargs):
+                    events.append(('read', client.gettimeout()))
+                    return client.makefile(*args, **kwargs)
+
+                sock.sendall.side_effect = send
+                sock.makefile.side_effect = response
+                # The peer never reads or replies. A large body fills the send buffer.
+                prompt = 'x' * (512 * 1024) if phase == 'write' else 'short'
+                with mock.patch.object(connection, 'create_connection', side_effect=dial):
+                    result = preprocess.enhance_with_model(prompt, cfg=cfg, guidance='test')
+                self.assertEqual(result, ('local answer', 'local'))
+                self.assertEqual(events[0], ('connect', 0.75))
+                self.assertEqual(events[-1], (phase, expected))
+
     def test_private_model_is_direct_and_uses_its_own_timeout_and_credentials(self):
         import urllib3
 

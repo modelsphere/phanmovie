@@ -85,7 +85,8 @@ class Store:
             open=True,
             check=ConnectionPool.check_connection,
             configure=configure,
-            min_size=0,
+            # GPU jobs can outlast max_idle. Keep a connection for the next admission.
+            min_size=1 if role == "executor" else 0,
             max_size=max_size,
             max_idle=max_idle,
             kwargs={"row_factory": dict_row, "connect_timeout": 5},

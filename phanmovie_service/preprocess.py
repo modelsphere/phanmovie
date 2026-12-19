@@ -28,10 +28,12 @@ import os
 import threading
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from typing import Any, Callable, Iterator, TypeVar
 
 from app.config import (
-    DEFAULT_ENHANCER_MAX_TOKENS, DEFAULT_ENHANCER_PRIMARY_MODEL, DEFAULT_ENHANCER_PRIMARY_TIMEOUT_S,
+    DEFAULT_ENHANCER_CONNECT_TIMEOUT_S, DEFAULT_ENHANCER_MAX_TOKENS, DEFAULT_ENHANCER_PRIMARY_MODEL,
+    DEFAULT_ENHANCER_PRIMARY_TIMEOUT_S, DEFAULT_ENHANCER_TIMEOUT_S, DEFAULT_ENHANCER_WRITE_TIMEOUT_S,
 )
 
 logger = logging.getLogger(__name__)
@@ -141,7 +143,7 @@ class EnhancerConfig:
     base_url: str = ""
     model: str = ""
     api_key: str = field(default="", repr=False)
-    timeout_s: float = 60.0
+    timeout_s: float = DEFAULT_ENHANCER_TIMEOUT_S
     temperature: float | None = None
     max_tokens: int | None = DEFAULT_ENHANCER_MAX_TOKENS
     guidance_path: str = DEFAULT_GUIDANCE_PATH
@@ -153,6 +155,8 @@ class EnhancerConfig:
     on_attempt: Callable[[str, str], None] | None = None
     external_first: bool = True
     request_scope: Callable[[], AbstractContextManager] = nullcontext
+    connect_timeout_s: float = DEFAULT_ENHANCER_CONNECT_TIMEOUT_S
+    write_timeout_s: float = DEFAULT_ENHANCER_WRITE_TIMEOUT_S
 
     @property
     def configured(self) -> bool:
@@ -197,7 +201,9 @@ def config_from_settings(settings: Any) -> EnhancerConfig:
         base_url=getattr(settings, "enhancer_base_url", "") or "",
         model=getattr(settings, "enhancer_model", "") or "",
         api_key=api_key or "",
-        timeout_s=float(getattr(settings, "enhancer_timeout_s", 60.0) or 60.0),
+        connect_timeout_s=float(getattr(settings, "enhancer_connect_timeout_s", DEFAULT_ENHANCER_CONNECT_TIMEOUT_S)),
+        write_timeout_s=float(getattr(settings, "enhancer_write_timeout_s", DEFAULT_ENHANCER_WRITE_TIMEOUT_S)),
+        timeout_s=float(getattr(settings, "enhancer_timeout_s", DEFAULT_ENHANCER_TIMEOUT_S)),
         temperature=getattr(settings, "enhancer_temperature", None),
         max_tokens=getattr(settings, "enhancer_max_tokens", DEFAULT_ENHANCER_MAX_TOKENS),
         guidance_path=getattr(settings, "enhancer_guidance", "") or DEFAULT_GUIDANCE_PATH,
@@ -206,10 +212,13 @@ def config_from_settings(settings: Any) -> EnhancerConfig:
         external_first=getattr(settings, "enhancer_external_first", True),
     )
     if primary_url:
+        primary_read = float(getattr(settings, "enhancer_primary_timeout_s", DEFAULT_ENHANCER_PRIMARY_TIMEOUT_S))
+        # The direct endpoint retains its original shared connect/write timeout.
+        primary_connect = min(10.0, primary_read)
         primary = replace(
             cfg, base_url=primary_url,
             model=(getattr(settings, "enhancer_primary_model", "") or "").strip() or DEFAULT_ENHANCER_PRIMARY_MODEL,
-            timeout_s=float(getattr(settings, "enhancer_primary_timeout_s", DEFAULT_ENHANCER_PRIMARY_TIMEOUT_S)),
+            connect_timeout_s=primary_connect, write_timeout_s=primary_connect, timeout_s=primary_read,
             api_key=(getattr(settings, "enhancer_primary_api_key", "") or "").strip(),
             proxy="",
         )
@@ -420,6 +429,25 @@ def _messages_payload(cfg: EnhancerConfig, user_message: Any, guidance: str) -> 
     return payload
 
 
+@lru_cache(maxsize=16)
+def _pool_with_write_timeout(pool_cls, write_timeout_s: float):
+    """Keep the manager's HTTP, HTTPS or SOCKS transport and customize only request writes."""
+    class WriteTimeoutConnection(pool_cls.ConnectionCls):
+        def endheaders(self, *args, **kwargs):
+            # HTTP connects lazily. Finish proxy negotiation and TLS under the
+            # connect timeout before sending headers and body. urllib3 switches
+            # the socket to its read timeout in getresponse().
+            if self.sock is None:
+                self.connect()
+            self.sock.settimeout(write_timeout_s)
+            return super().endheaders(*args, **kwargs)
+
+    class WriteTimeoutPool(pool_cls):
+        ConnectionCls = WriteTimeoutConnection
+
+    return WriteTimeoutPool
+
+
 def _new_pool(cfg: EnhancerConfig):
     """Transport for one call: SOCKS-aware, TLS-verifying, proxy optional.
 
@@ -434,13 +462,20 @@ def _new_pool(cfg: EnhancerConfig):
     tls = {"cert_reqs": "CERT_REQUIRED", "ca_certs": certifi.where()}
     proxy = (cfg.proxy or "").strip()
     if not proxy:
-        return urllib3.PoolManager(**tls)
-    scheme = proxy.split("://", 1)[0].lower()
-    if scheme.startswith("socks"):
+        manager = urllib3.PoolManager(**tls)
+    elif proxy.split("://", 1)[0].lower().startswith("socks"):
         from urllib3.contrib.socks import SOCKSProxyManager
 
-        return SOCKSProxyManager(proxy, **tls)
-    return urllib3.ProxyManager(proxy, **tls)
+        manager = SOCKSProxyManager(proxy, **tls)
+    else:
+        manager = urllib3.ProxyManager(proxy, **tls)
+    if cfg.write_timeout_s != cfg.connect_timeout_s:
+        # urllib3 shares the original mapping across managers.
+        manager.pool_classes_by_scheme = {
+            scheme: _pool_with_write_timeout(pool_cls, cfg.write_timeout_s)
+            for scheme, pool_cls in manager.pool_classes_by_scheme.items()
+        }
+    return manager
 
 
 def _open_stream(pool, cfg: EnhancerConfig, payload: dict[str, Any], url: str):
@@ -456,7 +491,7 @@ def _open_stream(pool, cfg: EnhancerConfig, payload: dict[str, Any], url: str):
         headers=_headers(cfg),
         preload_content=False,
         retries=False,
-        timeout=urllib3.Timeout(connect=min(10.0, cfg.timeout_s), read=cfg.timeout_s),
+        timeout=urllib3.Timeout(connect=cfg.connect_timeout_s, read=cfg.timeout_s),
     )
 
 

@@ -32,25 +32,22 @@ class DatabasePoolConfigTest(unittest.TestCase):
         size = "PHANMOVIE_DB_POOL_MAX_SIZE"
         idle = "PHANMOVIE_DB_POOL_MAX_IDLE_SECONDS"
         cases = [
-            ("executor", {}, 1, 15), ("schedule", {}, 2, 15),
-            ("prepare", {}, 2, 15), ("api", {}, 4, 15),
-            ("migrate", {}, 8, 15),
-            ("executor", {size: "3"}, 3, 15),
-            ("api", {idle: "60"}, 4, 60),
-            ("api", {size: '{"api":6}', idle: "30"}, 6, 30),
-            ("prepare", {size: '{"api":6}'}, 2, 15),
+            ("executor", {}, (1, 1, 15)), ("schedule", {}, (0, 2, 15)),
+            ("prepare", {}, (0, 2, 15)), ("api", {}, (0, 4, 15)),
+            ("migrate", {}, (0, 8, 15)),
+            ("executor", {size: "3"}, (1, 3, 15)),
+            ("executor", {size: '{"executor":2}', idle: "30"}, (1, 2, 30)),
+            ("api", {idle: "60"}, (0, 4, 60)),
+            ("api", {size: '{"api":6}', idle: "30"}, (0, 6, 30)),
+            ("prepare", {size: '{"api":6}'}, (0, 2, 15)),
         ]
-        for role, env, expected_size, expected_idle in cases:
+        for role, env, expected in cases:
             with self.subTest(role=role, env=env), patch.dict(
                 os.environ, {"PHANMOVIE_DATABASE_URL": "", **env}, clear=True
-            ):
-                # min_size=0 permits inspecting a real pool without opening a connection.
-                pool = Store(Settings(), role=role).pool
-                try:
-                    self.assertEqual((pool.min_size, pool.max_size, pool.max_idle),
-                                     (0, expected_size, expected_idle))
-                finally:
-                    pool.close()
+            ), patch("app.cluster.store.ConnectionPool") as pool:
+                Store(Settings(), role=role)
+                options = pool.call_args.kwargs
+                self.assertEqual((options["min_size"], options["max_size"], options["max_idle"]), expected)
 
     def test_invalid_overrides_name_the_variable(self):
         from app.cluster.store import Store
@@ -176,6 +173,26 @@ class ClusterTest(unittest.TestCase):
                 "UPDATE pm_jobs SET lease=now()-interval '1 second' WHERE id=%s",
                 (task,),
             )
+
+    def test_executor_pool_keeps_one_idle_connection(self):
+        from app.cluster.store import Store
+
+        with patch.dict(os.environ, PHANMOVIE_DB_POOL_MAX_IDLE_SECONDS="1",
+                        PHANMOVIE_DB_POOL_MAX_SIZE='{"executor":2}'):
+            store = Store(self.cfg, role="executor")
+        pool = store.pool
+        self.addCleanup(pool.close)
+        pool.wait(timeout=5)
+        self.assertEqual(pool.get_stats()["pool_available"], 1)
+        with store.db(), store.db():
+            self.assertEqual(pool.get_stats()["pool_size"], 2)
+        deadline = time.monotonic() + 5
+        while pool.get_stats()["pool_size"] > 1 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(pool.get_stats()["pool_available"], 1)
+        with store.db() as conn:
+            self.assertEqual(conn.execute("SELECT 1 AS ok").fetchone()["ok"], 1)
+        self.assertEqual(pool.get_stats()["connections_num"], 2)
 
     def test_status_get_reconnects_after_api_pool_shrinks_to_zero(self):
         from phanmovie_service.service import api
@@ -1289,11 +1306,40 @@ class ClusterTest(unittest.TestCase):
             row, phase="execute", backend=self.scheduler.backend, attempt=attempt
         )
         engine = self.ex.extensions["engine"]
-        with patch.object(engine.store, "db", side_effect=PoolTimeout("db restarting")):
+        with patch.object(engine.store, "db", side_effect=PoolTimeout("db restarting")) as acquire:
             response = self.scheduler.client.put(
                 self.scheduler.backend + f"/jobs/{task}/{attempt}",
                 json={"token": str(row["token"])},
             )
+        acquire.assert_called_once_with(timeout=4)
         self.assertEqual(response.status_code, 503)
         self.assertEqual(response.headers["X-Phanmovie-Admission"], "refused")
         self.assertIsNone(engine.active)
+
+    def test_scheduler_requeues_after_executor_pool_timeout(self):
+        from app.cluster.store import Store
+        from phanmovie_service.scheduler import Scheduler
+
+        task = self.submit()
+        self.prepare_with_rewrite()
+        engine = self.ex.extensions["engine"]
+        # Give the scheduler its usual 5s HTTP timeout instead of the short test lease.
+        self.store.seconds = 300
+        scheduler = Scheduler(self.store)
+        self.addCleanup(scheduler.client.close)
+        with patch.dict(os.environ, PHANMOVIE_DB_POOL_MAX_SIZE='{"executor":1}'):
+            engine.store = Store(self.cfg, role="executor")
+        self.addCleanup(engine.store.pool.close)
+        stop = threading.Event()
+        with patch.object(engine.runner, "_execute_job_on_gpu", return_value={}) as work:
+            with engine.store.db():  # Hold the only connection through admission.
+                self.assertTrue(scheduler.tick(stop))
+                work.assert_not_called()
+            with self.store.db() as conn:
+                row = conn.execute(
+                    "SELECT phase, accepted, submissions FROM pm_jobs WHERE id=%s", (task,)
+                ).fetchone()
+            self.assertEqual(row, {"phase": "ready", "accepted": False, "submissions": 1})
+            self.assertTrue(scheduler.tick(stop))
+            work.assert_called_once()
+        self.assertEqual(self.store.get(task).status, "completed")
