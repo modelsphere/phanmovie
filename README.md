@@ -67,7 +67,7 @@ consistent across upgrades. See [database configuration and upgrades](https://gi
 Once published, use `helm repo add modelsphere https://modelsphere.github.io/helm-charts`,
 `helm repo update modelsphere` and `helm search repo modelsphere/phanmovie --versions`.
 To use the packaged chart and its matching example, extract it with
-`helm pull modelsphere/phanmovie --version 0.1.0 --untar --untardir ./charts`
+`helm pull modelsphere/phanmovie --version 0.1.1 --untar --untardir ./charts`
 and set `chart=./charts/phanmovie` in the command above.
 
 [Pool autoscaling](https://github.com/modelsphere/helm-charts/tree/main/charts/phanmovie#autoscaling) and [gateway routing](https://github.com/modelsphere/helm-charts/tree/main/charts/phanmovie#modelroute) are optional and disabled by default. Configure a compatible enhancer in `server.enhancerEnv` or [connect a Qwen4 service](deploy/qwen4/README.md#3-connect-phanmovie).

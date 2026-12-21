@@ -92,7 +92,7 @@ After publication, set a common repository prefix and version for all three imag
 
 ```bash
 export PHANMOVIE_IMAGE_PREFIX=4pdosc
-export PHANMOVIE_IMAGE_TAG=0.1.0
+export PHANMOVIE_IMAGE_TAG=0.1.1
 ./deploy/standalone.sh up
 ```
 
@@ -101,6 +101,6 @@ For offline use, import matching versions of the three application images and th
 ## Release sequence
 
 1. In `modelsphere/phanmovie`, configure `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` with write access to the three `4pdosc` repositories. GHCR uses the workflow's `GITHUB_TOKEN` with `packages: write`. The Executor includes CUDA and PyTorch. Set the repository variable `PHANMOVIE_EXECUTOR_RUNNER` to a Linux x86-64 runner label with enough disk space, or check the [capacity of the default runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners), `ubuntu-latest`.
-2. Pull requests run [tests](../.github/workflows/test.yml), build the Router and Server, and check the Executor Dockerfile. After tests pass on `main` or a version tag, the [release workflow](../.github/workflows/release.yml) builds the three `linux/amd64` images and pushes them to Docker Hub and GHCR. Main builds use `<version>-git<short-sha>`. A prerelease such as `v0.1.0-rc1` publishes only the candidate tag. A stable tag such as `v0.1.0` publishes the version and updates `latest`. The three-part version must match [pyproject.toml](../pyproject.toml).
+2. Pull requests run [tests](../.github/workflows/test.yml), build the Router and Server, and check the Executor Dockerfile. After tests pass on `main` or a version tag, the [release workflow](../.github/workflows/release.yml) builds the three `linux/amd64` images and pushes them to Docker Hub and GHCR. Main builds use `<version>-git<short-sha>`. A prerelease such as `v0.1.1-rc1` publishes only the candidate tag. A stable tag such as `v0.1.1` publishes the version and updates `latest`. The three-part version must match [pyproject.toml](../pyproject.toml).
 3. Verify that all three versioned images can be pulled anonymously from Docker Hub. For public GHCR images, check [package visibility](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry).
 4. In [helm-charts](https://github.com/modelsphere/helm-charts/tree/main/charts/phanmovie), set `Chart.yaml`'s `appVersion` to the released image version and increment the chart `version`. Empty `router.image.tag`, `server.image.tag` and `executor.image.tag` values inherit `appVersion`. Change `image.repository` in the relevant component only if its registry or repository changes. The chart repository runs its own rendering tests, image checks and publication workflow.
