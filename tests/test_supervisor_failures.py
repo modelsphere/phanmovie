@@ -112,6 +112,7 @@ class SupervisorFailureTests(_SupervisorFixture):
             self.supervisor._run_job_on_gpu(0, msg)
         cleanup.assert_called_once_with(proc)
         self.assert_failed(msg, 'rc=1')
+        self.assertEqual(self.store.get(msg.job_id).request_metadata['monitoring']['code'], 'E4003')
 
     def test_output_stat_error_becomes_failed(self):
         msg = self.message()
@@ -122,6 +123,7 @@ class SupervisorFailureTests(_SupervisorFixture):
              mock.patch('phanmovie_executor.supervisor.os.path.getsize', side_effect=OSError('stat failed')):
             self.supervisor._run_job_on_gpu(0, msg)
         self.assert_failed(msg, 'stat failed')
+        self.assertEqual(self.store.get(msg.job_id).request_metadata['monitoring']['code'], 'E5001')
 
     def test_validation_error_is_failed_and_v3_reports_it(self):
         from app.server import create_app
@@ -137,6 +139,7 @@ class SupervisorFailureTests(_SupervisorFixture):
         response = app.test_client().get('/api/v3/contents/generations/tasks/' + msg.job_id)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json['status'], 'failed')
+        self.assertEqual(self.store.get(msg.job_id).request_metadata['monitoring']['code'], 'E4004')
         self.assertEqual(response.json['error'], {
             'code': 'server_error', 'message': 'corrupt MP4',
         })
@@ -179,6 +182,7 @@ class SupervisorFailureTests(_SupervisorFixture):
             self.supervisor._dispatch_loop(0)
         self.assertLess(time.monotonic() - started, 8)
         self.assert_failed(first, 'LTX_TIMEOUT=1.5s')
+        self.assertEqual(self.store.get(first.job_id).request_metadata['monitoring']['code'], 'E4002')
         self.assertIsNotNone(spawned[0].returncode)
         self.assertTrue(pid_file.exists(), 'inference child was not started')
         pid = int(pid_file.read_text())

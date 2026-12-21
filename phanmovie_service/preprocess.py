@@ -29,8 +29,9 @@ import threading
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
-from typing import Any, Callable, Iterator, TypeVar
+from typing import Any, Callable, Iterator, Protocol, TypeVar
 
+from app.cluster.monitoring import NSFW
 from app.config import (
     DEFAULT_ENHANCER_CONNECT_TIMEOUT_S, DEFAULT_ENHANCER_MAX_TOKENS, DEFAULT_ENHANCER_PRIMARY_MODEL,
     DEFAULT_ENHANCER_PRIMARY_TIMEOUT_S, DEFAULT_ENHANCER_TIMEOUT_S, DEFAULT_ENHANCER_WRITE_TIMEOUT_S,
@@ -59,6 +60,16 @@ DEFAULT_SYSTEM_PROMPT = (
 class PreprocessError(RuntimeError):
     """The selected preprocessor could not produce a prompt."""
 
+    def __init__(self, message: str, *, code: str = "E2099", model: str | None = None):
+        super().__init__(message)
+        self.code = code
+        self.model = model
+        self.diagnostics = ""
+
+    def __str__(self):
+        text = super().__str__()
+        return f"{text} ({self.diagnostics})" if self.diagnostics else text
+
 
 class _PromptRejected(PreprocessError):
     """A model refusal is terminal across all endpoints and models."""
@@ -69,7 +80,7 @@ _REFUSAL_MARKER = "[NSFW]"
 
 def check_rewrite(text: str) -> None:
     if _REFUSAL_MARKER in text:
-        raise _PromptRejected("prompt enhancer refused the request")
+        raise _PromptRejected("prompt enhancer refused the request", code=NSFW)
 
 
 def _checked_output(chunks: Iterator[str]) -> Iterator[str]:
@@ -111,20 +122,20 @@ def image_to_data_url(uri: str) -> str:
     import mimetypes
 
     if not os.path.isabs(uri):
-        raise PreprocessError("reference image must be an absolute local path")
+        raise PreprocessError("reference image must be an absolute local path", code="E1099")
     try:
         with open(uri, "rb") as fh:
             data = fh.read(MAX_IMAGE_BYTES + 1)
     except OSError as e:
-        raise PreprocessError(f"could not read image {uri!r}: {e}") from e
+        raise PreprocessError(f"could not read image {uri!r}: {e}", code="E5001") from e
     suffix = os.path.splitext(uri)[1].lower()
 
     if not data:
-        raise PreprocessError(f"reference image is empty: {uri!r}")
+        raise PreprocessError(f"reference image is empty: {uri!r}", code="E1002")
     if len(data) > MAX_IMAGE_BYTES:
         raise PreprocessError(
             f"reference image is too large to inline ({len(data)} bytes > "
-            f"{MAX_IMAGE_BYTES}): {uri!r}"
+            f"{MAX_IMAGE_BYTES}): {uri!r}", code="E1003"
         )
     mime = _IMAGE_MIME_BY_EXT.get(suffix) or mimetypes.guess_type(f"x{suffix}")[0] or "image/png"
     b64 = base64.b64encode(data).decode("ascii")
@@ -134,6 +145,11 @@ def image_to_data_url(uri: str) -> str:
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
+
+
+class AttemptRecorder(Protocol):
+    def __call__(self, model: str, result: str, *, code: str | None = None,
+                 intermediate: bool = False) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -152,7 +168,7 @@ class EnhancerConfig:
     proxy: str = ""
     primary: EnhancerConfig | None = None
     require_completion: bool = False
-    on_attempt: Callable[[str, str], None] | None = None
+    on_attempt: AttemptRecorder | None = None
     external_first: bool = True
     request_scope: Callable[[], AbstractContextManager] = nullcontext
     connect_timeout_s: float = DEFAULT_ENHANCER_CONNECT_TIMEOUT_S
@@ -250,7 +266,11 @@ def response_diagnostics() -> Iterator[dict]:
         yield details
     except PreprocessError as exc:
         if details:
-            raise type(exc)(f"{exc} ({_format_details(details)})") from exc
+            exc.diagnostics = _format_details(details)
+            if exc.code == "E2007":
+                exc.diagnostics = "empty prompt " + exc.diagnostics
+            if exc.code in ("E2007", "E2009") and details.get("finish_reason") == "length":
+                exc.code = "E2008"
         raise
 
 
@@ -260,21 +280,27 @@ def run_with_models(
     """Try a complete rewrite (including output validation) for each model."""
     ensure_configured(cfg)
     failures: list[str] = []
+    last_code, last_model = "E2099", None
     for candidate in cfg.candidates():
         try:
             result = attempt(candidate)
         except PreprocessError as exc:
-            failures.append(f"{candidate.model}: {exc}")
-            logger.warning("enhancer model %s failed: %s", candidate.model, exc)
+            exc.model = candidate.model
+            rejected = isinstance(exc, _PromptRejected)
             if candidate.on_attempt:
-                candidate.on_attempt(candidate.model, "failed")
-            if isinstance(exc, _PromptRejected):
+                candidate.on_attempt(candidate.model, "warning" if rejected else "failed", code=exc.code)
+            if rejected:
                 raise
+            last_code, last_model = exc.code, candidate.model
+            failures.append(f"{candidate.model}: {exc}")
+            # Never log provider response bodies, credentials or model text.
+            logger.warning("enhancer model %s failed code=%s %s", candidate.model, exc.code, exc.diagnostics)
         else:
             if candidate.on_attempt:
                 candidate.on_attempt(candidate.model, "succeeded")
             return result, candidate.model
-    raise PreprocessError("all prompt enhancer models failed: " + "; ".join(failures))
+    raise PreprocessError("all prompt enhancer models failed: " + "; ".join(failures),
+                          code=last_code, model=last_model)
 
 
 # ---------------------------------------------------------------------------
@@ -442,6 +468,13 @@ def _pool_with_write_timeout(pool_cls, write_timeout_s: float):
             self.sock.settimeout(write_timeout_s)
             return super().endheaders(*args, **kwargs)
 
+        def send(self, data):
+            try:
+                return super().send(data)
+            except TimeoutError as exc:
+                # urllib3 may otherwise turn a send timeout into ReadTimeoutError.
+                raise _EndpointUnavailable("enhancer write timed out", code="E2002") from exc
+
     class WriteTimeoutPool(pool_cls):
         ConnectionCls = WriteTimeoutConnection
 
@@ -526,7 +559,8 @@ def _record_response_details(obj: dict, details: dict) -> None:
     if isinstance(choices, list) and choices and isinstance(choices[0], dict):
         choice = choices[0]
         if isinstance(choice.get("finish_reason"), str) and choice["finish_reason"]:
-            details["finish_reason"] = choice["finish_reason"]
+            reason = choice["finish_reason"]
+            details["finish_reason"] = reason if reason in ("stop", "length", "content_filter", "tool_calls") else "other"
         message = choice.get("delta") or choice.get("message")
         if isinstance(message, dict) and message.get("reasoning_content"):
             details["saw_reasoning"] = True
@@ -549,11 +583,11 @@ def _iter_sse_deltas(resp, *, require_completion: bool, details: dict) -> Iterat
             obj = json.loads(data)
         except json.JSONDecodeError as exc:
             if require_completion:
-                raise _EndpointUnavailable("enhancer stream contained invalid JSON") from exc
-            logger.debug("enhancer: ignoring non-JSON SSE payload %r", data[:200])
+                raise _EndpointUnavailable("enhancer stream contained invalid JSON", code="E2009") from exc
+            logger.debug("enhancer: ignoring non-JSON SSE payload")
             continue
         if not isinstance(obj, dict):
-            raise PreprocessError("prompt enhancer SSE payload must be a JSON object")
+            raise PreprocessError("prompt enhancer SSE payload must be a JSON object", code="E2009")
         _record_response_details(obj, details)
         if isinstance(obj.get("error"), dict):
             raise PreprocessError(f"enhancer error: {obj['error'].get('message') or obj['error']}")
@@ -561,34 +595,54 @@ def _iter_sse_deltas(resp, *, require_completion: bool, details: dict) -> Iterat
         if not choices:
             continue
         if not isinstance(choices, list) or not isinstance(choices[0], dict):
-            raise PreprocessError("prompt enhancer SSE choices must contain objects")
+            raise PreprocessError("prompt enhancer SSE choices must contain objects", code="E2009")
         if choices[0].get("finish_reason"):
             finished = True
         piece = (choices[0].get("delta") or {}).get("content")
         if piece:
             if not isinstance(piece, str):
-                raise PreprocessError("prompt enhancer SSE content must be text")
+                raise PreprocessError("prompt enhancer SSE content must be text", code="E2009")
             saw_text = True
             yield piece
     if require_completion and saw_text and not finished:
-        raise _EndpointUnavailable("enhancer stream ended before completion")
+        raise _EndpointUnavailable("enhancer stream ended before completion", code="E2010")
 
 
 def _json_content(obj: dict[str, Any]) -> str:
     if not isinstance(obj, dict):
-        raise PreprocessError("prompt enhancer response must be a JSON object")
+        raise PreprocessError("prompt enhancer response must be a JSON object", code="E2009")
     choices = obj.get("choices") or []
     if not choices:
         return ""
     if not isinstance(choices, list) or not isinstance(choices[0], dict):
-        raise PreprocessError("prompt enhancer choices must contain objects")
+        raise PreprocessError("prompt enhancer choices must contain objects", code="E2009")
     message = choices[0].get("message") or {}
     if not isinstance(message, dict):
-        raise PreprocessError("prompt enhancer message must be an object")
+        raise PreprocessError("prompt enhancer message must be an object", code="E2009")
     text = message.get("content") or ""
     if not isinstance(text, str):
-        raise PreprocessError("prompt enhancer content must be text")
+        raise PreprocessError("prompt enhancer content must be text", code="E2009")
     return text
+
+
+def _transport_code(exc: Exception, *, streaming: bool) -> str:
+    from urllib3 import exceptions as errors
+
+    if isinstance(exc, errors.MaxRetryError) and exc.reason is not None:
+        exc = exc.reason
+    if isinstance(exc, errors.ProxyError):
+        exc = exc.original_error
+    if isinstance(exc, errors.NewConnectionError):
+        return "E2011"
+    if isinstance(exc, errors.ConnectTimeoutError):
+        return "E2001"
+    # With equal connect/write budgets urllib3 uses its own connection class.
+    # It wraps sendall timeouts in ProtocolError, and reads in ReadTimeoutError.
+    if not streaming and isinstance(exc, errors.ProtocolError) and any(isinstance(arg, TimeoutError) for arg in exc.args):
+        return "E2002"
+    if isinstance(exc, (errors.ReadTimeoutError, TimeoutError)):
+        return "E2003"
+    return "E2010" if streaming else "E2011"
 
 
 def _response_chunks(
@@ -597,6 +651,7 @@ def _response_chunks(
     """Send one request and decode either SSE or a single JSON response."""
     import urllib3
 
+    streaming = False
     try:
         with _new_pool(cfg) as pool, cfg.request_scope(), _open_stream(pool, cfg, payload, url) as resp:
             if resp.status >= 400:
@@ -606,11 +661,12 @@ def _response_chunks(
                     body = b""
                 message = "prompt enhancer request failed: " + _error_snippet(resp, body)
                 if resp.status == 429 or 500 <= resp.status < 600:
-                    raise _EndpointUnavailable(message)
-                raise PreprocessError(message)
+                    raise _EndpointUnavailable(message, code="E2005" if resp.status == 429 else "E2006")
+                raise PreprocessError(message, code="E2004" if resp.status == 413 else "E2012")
 
             ctype = (resp.headers.get("content-type") or "").lower()
             if "text/event-stream" in ctype:
+                streaming = True
                 deltas = _iter_sse_deltas(resp, require_completion=require_completion, details=details)
                 yield from _checked_output(deltas)
                 return
@@ -619,10 +675,11 @@ def _response_chunks(
             except json.JSONDecodeError as exc:
                 hint = " — check PHANMOVIE_ENHANCER_BASE_URL" if "html" in ctype else ""
                 raise PreprocessError(
-                    f"prompt enhancer returned an unreadable response (content-type={ctype or 'unknown'}){hint}"
+                    f"prompt enhancer returned an unreadable response (content-type={ctype or 'unknown'}){hint}",
+                    code="E2009",
                 ) from exc
             if not isinstance(obj, dict):
-                raise PreprocessError("prompt enhancer response must be a JSON object")
+                raise PreprocessError("prompt enhancer response must be a JSON object", code="E2009")
             _record_response_details(obj, details)
             if isinstance(obj.get("error"), dict):
                 raise PreprocessError(f"enhancer error: {obj['error'].get('message') or obj['error']}")
@@ -631,9 +688,10 @@ def _response_chunks(
                 check_rewrite(text)
                 yield text
     except (ValueError, TypeError, AttributeError, IndexError) as exc:
-        raise PreprocessError(f"prompt enhancer returned an invalid response: {exc}") from exc
+        raise PreprocessError(f"prompt enhancer returned an invalid response: {exc}", code="E2009") from exc
     except (urllib3.exceptions.HTTPError, OSError) as exc:
-        raise _EndpointUnavailable(f"prompt enhancer unreachable: {exc}") from exc
+        raise _EndpointUnavailable(f"prompt enhancer unreachable: {exc}",
+                                   code=_transport_code(exc, streaming=streaming)) from exc
 
 
 def _chat_chunks(cfg: EnhancerConfig, payload: dict[str, Any], details: dict) -> Iterator[str]:
@@ -655,13 +713,13 @@ def _chat_chunks(cfg: EnhancerConfig, payload: dict[str, Any], details: dict) ->
             # Commit a single complete response before exposing any text to the caller.
             pieces = _checked_chunks(chunks)
         except _EndpointUnavailable as exc:
-            logger.warning("enhancer endpoint %d/%d failed for model %s: %s (%s)",
-                           index, len(urls), cfg.model, exc, _format_details(details))
             if index == len(urls):
                 raise
+            logger.warning("enhancer endpoint %d/%d failed for model %s code=%s (%s)",
+                           index, len(urls), cfg.model, exc.code, _format_details(details))
             # run_with_models records the final address after output validation.
             if cfg.on_attempt:
-                cfg.on_attempt(cfg.model, "failed")
+                cfg.on_attempt(cfg.model, "failed", code=exc.code, intermediate=True)
         else:
             yield from pieces
             return
@@ -703,7 +761,7 @@ def _iter_enhance_once(
             nonempty = nonempty or bool(piece.strip())
             yield piece
         if not nonempty:
-            raise PreprocessError("prompt enhancer returned an empty prompt")
+            raise PreprocessError("prompt enhancer returned an empty prompt", code="E2007")
 
 
 def chat_once(cfg: EnhancerConfig, payload: dict[str, Any], *, response_details: dict | None = None) -> str:
@@ -715,7 +773,7 @@ def chat_once(cfg: EnhancerConfig, payload: dict[str, Any], *, response_details:
 def _checked_chunks(chunks: Iterator[str]) -> list[str]:
     pieces = list(chunks)
     if not any(piece.strip() for piece in pieces):
-        raise PreprocessError("prompt enhancer returned an empty prompt")
+        raise PreprocessError("prompt enhancer returned an empty prompt", code="E2007")
     return pieces
 
 
@@ -805,7 +863,7 @@ def run_for_job(
     duration: int | float | None = None,
     msr_refs: Any = None,
     last_image: str | None = None,
-    on_attempt: Callable[[str, str], None] | None = None,
+    on_attempt: AttemptRecorder | None = None,
     request_scope: Callable[[], AbstractContextManager] = nullcontext,
 ) -> tuple[str, dict[str, Any]]:
     """Rewrite ``prompt`` for ``workflow_name``.

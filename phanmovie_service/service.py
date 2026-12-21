@@ -1,7 +1,9 @@
 import json
 import os
+from collections import Counter
 
 from flask import Response
+from app.cluster.monitoring import ENHANCER_ERRORS, ERROR_STAGES, NSFW
 from app.cluster.store import Store
 from app.config import get_settings
 from phanmovie_service.preprocess import config_from_settings
@@ -46,15 +48,16 @@ class Health:
         return depths
 
 
-def pool_task_metrics(conn, pools):
+def pool_task_metrics(conn, pools, warnings):
     rows = conn.execute(
         """SELECT pool, event, total FROM pm_pool_job_totals WHERE pool = ANY(%s)
            UNION ALL
-           SELECT pool, status || '_24h', count(*) FROM pm_recent_completions
+           SELECT pool, (CASE WHEN monitor_code=%s THEN 'warning' ELSE status END) || '_24h',
+                  count(*) FROM pm_recent_completions
            WHERE pool = ANY(%s) AND finished_at BETWEEN extract(epoch FROM now() - interval '24 hours')
                                                     AND extract(epoch FROM now())
-           GROUP BY pool, status""",
-        (pools, pools),
+           GROUP BY 1, 2""",
+        (pools, NSFW, pools),
     )
     totals = {(row["pool"], row["event"]): row["total"] for row in rows}
     submitted = [
@@ -73,7 +76,9 @@ def pool_task_metrics(conn, pools):
         label = f'pool={json.dumps(name)}'
         accepted = totals.get((name, "submitted"), 0)
         submitted.append(f'phanmovie_pool_jobs_submitted_total{{{label}}} {accepted}')
-        for status, event in (("succeeded", "completed"), ("failed", "failed")):
+        totals[name, "warning"] = warnings[name]
+        totals[name, "failed"] = totals.get((name, "failed"), 0) - warnings[name]
+        for status, event in (("succeeded", "completed"), ("failed", "failed"), ("warning", "warning")):
             labels = f'{label},status="{status}"'
             total = totals.get((name, event), 0)
             last_day = totals.get((name, event + "_24h"), 0)
@@ -82,24 +87,65 @@ def pool_task_metrics(conn, pools):
     return submitted + finished + recent
 
 
-def enhancer_attempt_metrics(conn, pools, configured_models):
-    rows = conn.execute(
-        """SELECT pool, model, result, total FROM pm_prompt_enhancer_attempt_totals
-           WHERE pool = ANY(%s)""", (pools,),
-    )
-    totals = {(r["pool"], r["model"], r["result"]): r["total"] for r in rows}
-    pairs = {(pool, model) for pool in pools for model in configured_models}
-    pairs.update((pool, model) for pool, model, _ in totals)
-    lines = [
-        "# HELP phanmovie_prompt_enhancer_attempts_total Model requests by validated rewrite outcome.",
-        "# TYPE phanmovie_prompt_enhancer_attempts_total counter",
-    ]
-    for pool, model in sorted(pairs):
-        labels = f'pool={json.dumps(pool, ensure_ascii=False)},model={json.dumps(model, ensure_ascii=False)}'
-        for result in ("succeeded", "failed"):
-            lines.append(f'phanmovie_prompt_enhancer_attempts_total{{{labels},result="{result}"}} '
-                         f'{totals.get((pool, model, result), 0)}')
-    return lines
+def _counter(name, description, labels, totals):
+    yield f"# HELP {name} {description}"
+    yield f"# TYPE {name} counter"
+    for values, total in sorted(totals.items()):
+        fields = ",".join(f"{key}={json.dumps(value, ensure_ascii=False)}"
+                          for key, value in zip(labels, values, strict=True))
+        yield f"{name}{{{fields}}} {total}"
+
+
+def issue_metrics(conn, pools, models):
+    # Seed known series at zero so the first error after a clean scrape is visible.
+    # Retain counters for historical models even after configuration changes.
+    warnings = Counter()
+    rejections, errors = {}, {}
+    for pool in pools:
+        for model in (*models, "unknown"):
+            rejections[pool, model, NSFW] = 0
+        for code, stage in ERROR_STAGES.items():
+            for model in ((*models, "unknown") if stage == "enhancer" else ("none",)):
+                errors[pool, stage, model, code] = 0
+    # Global job totals cover every pool, even on a pool-specific API.
+    for row in conn.execute("SELECT pool, model, code, total FROM pm_task_issue_totals"):
+        pool, model, code = row["pool"], row["model"], row["code"]
+        if code == NSFW:
+            warnings[pool] += row["total"]
+            if pool in pools:
+                rejections[pool, model, code] = row["total"]
+        elif pool in pools and code in ERROR_STAGES:
+            errors[pool, ERROR_STAGES[code], model, code] = row["total"]
+    lines = list(_counter("phanmovie_nsfw_rejections_total", "Terminal NSFW rejections (warning).",
+                          ("pool", "model", "code"), rejections))
+    lines.extend(_counter("phanmovie_task_errors_total", "Terminal task errors excluding NSFW.",
+                          ("pool", "stage", "model", "code"), errors))
+    return warnings, lines
+
+
+def enhancer_attempt_metrics(conn, pools, models):
+    results = ("succeeded", "failed", "warning")
+    attempts = {(p, m, r): 0 for p in pools for m in models for r in results}
+    errors = {(p, m, c): 0 for p in pools for m in models for c in ENHANCER_ERRORS}
+    switches = {(p, a, b, r): 0 for p in pools for a, b in zip(models, models[1:])
+                if a != b for r in results}
+    for row in conn.execute("""SELECT pool, model, result, total FROM pm_prompt_enhancer_attempt_totals
+                               WHERE pool = ANY(%s)""", (pools,)):
+        for result in results:
+            attempts.setdefault((row["pool"], row["model"], result), 0)
+        attempts[row["pool"], row["model"], row["result"]] = row["total"]
+    for row in conn.execute("""SELECT pool, model, code, total FROM pm_enhancer_attempt_error_totals
+                               WHERE pool = ANY(%s)""", (pools,)):
+        errors[row["pool"], row["model"], row["code"]] = row["total"]
+    for row in conn.execute("""SELECT pool, from_model, to_model, result, total FROM pm_enhancer_fallback_totals
+                               WHERE pool = ANY(%s)""", (pools,)):
+        switches[row["pool"], row["from_model"], row["to_model"], row["result"]] = row["total"]
+    yield from _counter("phanmovie_prompt_enhancer_attempts_total", "Model requests by validated rewrite outcome.",
+                        ("pool", "model", "result"), attempts)
+    yield from _counter("phanmovie_enhancer_attempt_errors_total", "Failed model requests excluding NSFW.",
+                        ("pool", "model", "code"), errors)
+    yield from _counter("phanmovie_enhancer_fallback_total", "Model switches by destination model outcome.",
+                        ("pool", "from_model", "to_model", "result"), switches)
 
 
 def cleanup_metrics(conn):
@@ -131,7 +177,7 @@ def api():
     health = Health(store)
     app.extensions.update(durable_queue=True, cluster_health=health)
     pools = [store.workflow_pool] if store.workflow_pool else sorted(app.extensions["workflow_registry"])
-    enhancer_models = {candidate.model for candidate in config_from_settings(settings).candidates()}
+    enhancer_models = [candidate.model for candidate in config_from_settings(settings).candidates()]
 
     @app.get("/readyz")
     def ready():
@@ -148,8 +194,11 @@ def api():
     @app.get("/metrics")
     def metrics():
         with store.db() as conn:
-            pool_metrics = pool_task_metrics(conn, pools)
-            attempts = enhancer_attempt_metrics(conn, pools, enhancer_models)
+            # Read raw lifecycle totals and issue counters from one consistent snapshot.
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            warnings, issues = issue_metrics(conn, pools, enhancer_models)
+            pool_metrics = pool_task_metrics(conn, pools, warnings)
+            attempts = list(enhancer_attempt_metrics(conn, pools, enhancer_models))
             cleanup = cleanup_metrics(conn)
             totals = {
                 r["event"]: r["total"]
@@ -174,9 +223,16 @@ def api():
             stats = conn.execute("""SELECT coalesce(sum(greatest(0,submissions-1)),0) AS retries, coalesce(sum(takeovers),0) AS takeovers,
                 coalesce(extract(epoch from now())-min(created) FILTER (WHERE phase='ready'),0) AS wait,
                 count(*) FILTER (WHERE phase='execute' AND lease<=now()) AS expired,
-                count(*) FILTER (WHERE body->>'status'='failed') AS failed FROM pm_jobs""").fetchone()
-        lines = [f'phanmovie_jobs{{phase="{r["phase"]}"}} {r["n"]}' for r in rows]
+                count(*) FILTER (WHERE body->>'status'='failed' AND
+                    body #>> '{request_metadata,monitoring,code}' IS DISTINCT FROM %s) AS failed
+                FROM pm_jobs""", (NSFW,)).fetchone()
+        lines = [
+            "# HELP phanmovie_jobs Retained jobs by scheduling phase.",
+            "# TYPE phanmovie_jobs gauge",
+        ]
+        lines.extend(f'phanmovie_jobs{{phase="{r["phase"]}"}} {r["n"]}' for r in rows)
         lines.extend(pool_metrics)
+        lines.extend(issues)
         lines.extend(attempts)
         lines.extend(cleanup)
         pool = json.dumps(store.workflow_pool or "unassigned")
@@ -188,7 +244,8 @@ def api():
                 "# HELP phanmovie_jobs_finished_total Tasks that reached a terminal status.",
                 "# TYPE phanmovie_jobs_finished_total counter",
                 f'phanmovie_jobs_finished_total{{status="succeeded"}} {totals.get("completed", 0)}',
-                f'phanmovie_jobs_finished_total{{status="failed"}} {totals.get("failed", 0)}',
+                f'phanmovie_jobs_finished_total{{status="failed"}} {totals.get("failed", 0) - sum(warnings.values())}',
+                f'phanmovie_jobs_finished_total{{status="warning"}} {sum(warnings.values())}',
                 "# HELP phanmovie_pool_ready_jobs Jobs in this workflow pool waiting for an executor.",
                 "# TYPE phanmovie_pool_ready_jobs gauge",
                 f'phanmovie_pool_ready_jobs{{pool={pool}}} {pool_jobs["ready"]}',
@@ -207,11 +264,23 @@ def api():
                 )
         lines.extend(
             [
+                "# HELP phanmovie_retained_takeovers Lease takeovers for retained jobs.",
+                "# TYPE phanmovie_retained_takeovers gauge",
                 f"phanmovie_retained_takeovers {stats['takeovers']}",
+                "# HELP phanmovie_retained_resubmissions Additional submissions for retained jobs.",
+                "# TYPE phanmovie_retained_resubmissions gauge",
                 f"phanmovie_retained_resubmissions {stats['retries']}",
+                "# HELP phanmovie_oldest_ready_seconds Age of the oldest ready job in seconds.",
+                "# TYPE phanmovie_oldest_ready_seconds gauge",
                 f"phanmovie_oldest_ready_seconds {stats['wait']}",
+                "# HELP phanmovie_expired_execution_leases Execution leases past their deadline.",
+                "# TYPE phanmovie_expired_execution_leases gauge",
                 f"phanmovie_expired_execution_leases {stats['expired']}",
+                "# HELP phanmovie_retained_failures Retained failed tasks excluding known NSFW rejections.",
+                "# TYPE phanmovie_retained_failures gauge",
                 f"phanmovie_retained_failures {stats['failed']}",
+                "# HELP phanmovie_gpus GPUs by executor state.",
+                "# TYPE phanmovie_gpus gauge",
             ]
         )
         states = health.worker_states()

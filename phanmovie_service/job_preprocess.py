@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import logging
 from typing import Any
 
+from app.cluster.monitoring import NSFW, issue, preparation_code
 from phanmovie_service import preprocess
 
 logger = logging.getLogger(__name__)
@@ -66,7 +67,8 @@ def preprocess_then_submit(
     try:
         params = workflow.parameters_class.model_validate(raw_parameters)
     except Exception as e:
-        job_store.mark_failed(job_id, f"job parameters failed to rehydrate: {e}")
+        job_store.mark_failed(job_id, f"job parameters failed to rehydrate: {e}",
+                              monitoring=issue(preparation_code(e)))
         return
 
     original_prompt = params.prompt
@@ -79,12 +81,21 @@ def preprocess_then_submit(
         finally:
             job_store.set_stage(job_id, "processing_queued")
 
-    def on_attempt(model: str, result: str) -> None:
-        logger.info("prompt enhancement attempt job_id=%s pool=%s model=%s result=%s",
-                    job_id, workflow_name, model, result)
+    previous_model = None
+
+    def on_attempt(model: str, result: str, *, code=None, intermediate=False) -> None:
+        nonlocal previous_model
+        # Only the last endpoint decides the outcome of a switch to a new model.
+        from_model = None
+        if not intermediate:
+            if previous_model != model:
+                from_model = previous_model
+            previous_model = model
+        logger.info("prompt enhancement attempt job_id=%s pool=%s model=%s result=%s code=%s",
+                    job_id, workflow_name, model, result, code)
         if record_attempt is not None:
             try:
-                record_attempt(workflow_name, model, result)
+                record_attempt(workflow_name, model, result, code=code, from_model=from_model)
             except Exception:
                 logger.exception("could not record prompt enhancement attempt for %s", job_id)
 
@@ -103,7 +114,7 @@ def preprocess_then_submit(
         # Also check the final prompt after decoding and assembling MSR fields.
         preprocess.check_rewrite(enhanced)
         if not enhanced.strip():
-            raise preprocess.PreprocessError("prompt enhancer returned an empty prompt")
+            raise preprocess.PreprocessError("prompt enhancer returned an empty prompt", code="E2007")
         layout = info.get("reference_layout")
         if layout is not None:
             sources = list(params.reference_images)
@@ -118,9 +129,15 @@ def preprocess_then_submit(
                 updates[f"audio_ref{new_slot}"] = uri
             # Validate before committing either the layout or rewritten prompt.
             params = workflow.parameters_class.model_validate({**params.model_dump(), **updates})
-    except Exception:
-        logger.exception("prompt enhancement failed job_id=%s pool=%s", job_id, workflow_name)
-        job_store.mark_failed(job_id, "输入内容不合法，请修改提示词后重试")
+    except Exception as exc:
+        if isinstance(exc, preprocess.PreprocessError):
+            monitoring = issue(exc.code, exc.model or previous_model)
+        else:
+            monitoring = issue(preparation_code(exc))
+        level = logging.WARNING if monitoring["code"] == NSFW else logging.ERROR
+        logger.log(level, "prompt enhancement stopped job_id=%s pool=%s model=%s code=%s",
+                   job_id, workflow_name, monitoring["model"], monitoring["code"])
+        job_store.mark_failed(job_id, "输入内容不合法，请修改提示词后重试", monitoring=monitoring)
         return
 
     params = params.model_copy(update={"prompt": enhanced})

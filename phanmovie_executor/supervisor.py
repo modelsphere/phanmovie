@@ -44,6 +44,7 @@ from typing import Any
 
 from app.cluster.access_log import maintain_access_log
 from app.cluster.attempts import EXECUTOR_SHUTDOWN
+from app.cluster.monitoring import gpu_code, issue
 from app.jobs import JobStore
 from app.recipe import settings_snapshot as _settings_snapshot
 from phanmovie_executor.progress import CliLogProgress
@@ -232,6 +233,7 @@ class Supervisor:
         lane = self._lanes[gpu_index]
         error = None
         error_code = "server_error"
+        monitor_code = "E4003"
         artifacts = None
         try:
             if not self._jobs.mark_in_progress(msg.job_id, gpu_index=gpu_index):
@@ -243,6 +245,9 @@ class Supervisor:
             error = str(exc) or type(exc).__name__
             if isinstance(exc, ExecutorShutdown):
                 error_code = EXECUTOR_SHUTDOWN
+            else:
+                job = self._jobs.get(msg.job_id)
+                monitor_code = gpu_code(exc, validating=job is not None and job.stage == "validating")
             logger.exception("gpu %s: job=%s failed", gpu_index, msg.job_id)
         finally:
             with lane.lock:
@@ -252,13 +257,16 @@ class Supervisor:
                     self._terminate_job_process(lane, proc)
             except Exception as exc:
                 logger.exception("gpu %s: failed to clean up job=%s", gpu_index, msg.job_id)
+                if error is None:
+                    monitor_code = gpu_code(exc)
                 error = f"{error or 'process cleanup failed'}; cleanup: {exc}"
             finally:
                 with lane.lock:
                     lane.current_proc = None
                     lane.current_job_id = None
             if error is not None:
-                self._jobs.mark_failed(msg.job_id, error, gpu_index=gpu_index, code=error_code)
+                self._jobs.mark_failed(msg.job_id, error, gpu_index=gpu_index, code=error_code,
+                                       monitoring=issue(monitor_code))
             elif artifacts is not None:
                 self._jobs.mark_completed(msg.job_id, artifacts)
 

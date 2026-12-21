@@ -123,8 +123,18 @@ class ImageInputTests(unittest.TestCase):
     def test_missing_file_raises(self):
         from phanmovie_service.preprocess import PreprocessError, image_to_data_url
 
-        with self.assertRaises(PreprocessError):
+        with self.assertRaises(PreprocessError) as error:
             image_to_data_url("/nonexistent/frame.png")
+        self.assertEqual(error.exception.code, "E5001")
+
+    def test_inline_limit_is_applied_before_base64_encoding(self):
+        from phanmovie_service.preprocess import MAX_IMAGE_BYTES, PreprocessError, image_to_data_url
+
+        with tempfile.NamedTemporaryFile(suffix=".png") as image:
+            image.truncate(MAX_IMAGE_BYTES + 1)
+            with self.assertRaises(PreprocessError) as error:
+                image_to_data_url(image.name)
+        self.assertEqual(error.exception.code, "E1003")
 
     def test_jpg_extension_maps_to_jpeg_mime(self):
         import tempfile
@@ -377,8 +387,12 @@ class MsrPreprocessTests(unittest.TestCase):
     def test_audio_slot_must_point_at_a_subject(self):
         from phanmovie_service.preprocess import PreprocessError
 
-        with self.assertRaises(PreprocessError):
+        with self.assertRaises(PreprocessError) as error:
             self._refs(subjects=1, background=True, audio=frozenset({2})).validate_against("w")
+        self.assertEqual(error.exception.code, "E1005")
+        with self.assertRaises(PreprocessError) as error:
+            self._refs(subjects=0, background=True).validate_against("w")
+        self.assertEqual(error.exception.code, "E1004")
         # audio slot 3 is out of range regardless of images
         with self.assertRaises(PreprocessError):
             self._refs(subjects=3, audio=frozenset({3})).validate_against("w")
