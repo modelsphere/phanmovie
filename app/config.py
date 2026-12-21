@@ -28,6 +28,9 @@ EXECUTION_GROUP_SIZE = {"per_gpu": 1, "dual_gpu_shared_dev": 2}
 DEFAULT_RETENTION_HOURS = 24
 DEFAULT_ARCHIVE_REQUESTS = True
 DEFAULT_ENHANCER_MAX_TOKENS = 16384
+DEFAULT_ENHANCER_CONNECT_TIMEOUT_S = 10.0
+DEFAULT_ENHANCER_WRITE_TIMEOUT_S = 60.0
+DEFAULT_ENHANCER_TIMEOUT_S = 60.0
 DEFAULT_ENHANCER_PRIMARY_MODEL = "Qwen3.6-35B-A3B"
 DEFAULT_ENHANCER_PRIMARY_TIMEOUT_S = 60.0
 
@@ -182,7 +185,9 @@ class Settings:
     enhancer_base_url: str = ""  # CSV in priority order, shared model names and credentials.
     enhancer_model: str = ""  # CSV in priority order; first successful rewrite wins.
     enhancer_api_key: str = field(default="", repr=False)
-    enhancer_timeout_s: float = 60.0
+    enhancer_connect_timeout_s: float = DEFAULT_ENHANCER_CONNECT_TIMEOUT_S
+    enhancer_write_timeout_s: float = DEFAULT_ENHANCER_WRITE_TIMEOUT_S
+    enhancer_timeout_s: float = DEFAULT_ENHANCER_TIMEOUT_S  # Socket read timeout.
     enhancer_temperature: float | None = None
     enhancer_max_tokens: int = DEFAULT_ENHANCER_MAX_TOKENS
     # Outbound proxy for the enhancer call: socks5h://, socks5://, http://,
@@ -353,6 +358,8 @@ _ENV_MAP: dict[str, tuple[str, type]] = {
     "PHANMOVIE_ENHANCER_BASE_URL": ("enhancer_base_url", str),
     "PHANMOVIE_ENHANCER_MODEL": ("enhancer_model", str),
     "PHANMOVIE_ENHANCER_API_KEY": ("enhancer_api_key", str),
+    "PHANMOVIE_ENHANCER_CONNECT_TIMEOUT_S": ("enhancer_connect_timeout_s", float),
+    "PHANMOVIE_ENHANCER_WRITE_TIMEOUT_S": ("enhancer_write_timeout_s", float),
     "PHANMOVIE_ENHANCER_TIMEOUT_S": ("enhancer_timeout_s", float),
     "PHANMOVIE_ENHANCER_TEMPERATURE": ("enhancer_temperature", float),
     "PHANMOVIE_ENHANCER_MAX_TOKENS": ("enhancer_max_tokens", int),
@@ -413,6 +420,13 @@ def get_settings(*, reload: bool = False) -> Settings:
         raise ValueError("PHANMOVIE_GPU_IDS must be a non-empty comma list")
     if not math.isfinite(s.ltx_timeout) or s.ltx_timeout <= 0:
         raise ValueError("LTX_TIMEOUT must be positive and finite (seconds)")
+    for key, value in (
+        ("PHANMOVIE_ENHANCER_CONNECT_TIMEOUT_S", s.enhancer_connect_timeout_s),
+        ("PHANMOVIE_ENHANCER_WRITE_TIMEOUT_S", s.enhancer_write_timeout_s),
+        ("PHANMOVIE_ENHANCER_TIMEOUT_S", s.enhancer_timeout_s),
+    ):
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError(f"{key} must be positive and finite (seconds)")
     if s.reference_workflow not in REFERENCE_WORKFLOWS:
         raise ValueError("PHANMOVIE_REFERENCE_WORKFLOW must be dfr_msr or msr_two_stages")
     for key, value in s.stage1_guider_defaults().items():

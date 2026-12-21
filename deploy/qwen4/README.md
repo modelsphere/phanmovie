@@ -51,7 +51,7 @@ Use this offline render only to inspect configuration. With the default CloudNat
 
 The overlay passes `http://qwen4:8050/v1` and the model name only to the Server in each pool. By default, the Server tries Qwen4 first. To try other configured endpoints first and keep Qwen4 as a fallback, set `PHANMOVIE_ENHANCER_EXTERNAL_FIRST` to the string `"true"`. A response containing `[NSFW]` stops all further attempts. If no model returns a valid rewrite, the task fails before GPU execution.
 
-Direct Qwen4 calls and external calls each have a 60-second read timeout. Adjust them with `PHANMOVIE_ENHANCER_PRIMARY_TIMEOUT_S` and `PHANMOVIE_ENHANCER_TIMEOUT_S` respectively. Each fallback request has its own timeout.
+Direct Qwen4 calls use `PHANMOVIE_ENHANCER_PRIMARY_TIMEOUT_S` for reads (default 60 seconds). Connecting and writing each use the smaller of 10 seconds and that read timeout. External calls such as Kimi use separate [connect, write and read settings](../../env.md#prompt-enhancement), defaulting to 10, 60 and 60 seconds respectively. Each fallback request starts with its own timeouts.
 
 For an authenticated Qwen4 endpoint, add the following to your Phanmovie values. Create the referenced Secret key in the Phanmovie namespace before upgrading. Store the raw token without the `Bearer` prefix. The Server uses `PHANMOVIE_ENHANCER_API_KEY` only for the external endpoint. See [prompt enhancement settings](../../env.md#prompt-enhancement).
 

@@ -38,6 +38,8 @@ For **Docker Compose**, the single-host script generates both credentials. For *
 | Variable | Purpose |
 | --- | --- |
 | `PHANMOVIE_DATABASE_URL` | Connection URL for the dedicated PostgreSQL database shared by all pools in one deployment. The role needs table creation privileges. Cleanup and registration of existing uploads use session locks and require a direct connection or session pooling. |
+| `PHANMOVIE_DB_POOL_MAX_SIZE` | Per-process connection limit. Accepts a positive integer or a JSON map of role limits. Defaults are `{"executor":1,"schedule":2,"prepare":2,"api":4}`. |
+| `PHANMOVIE_DB_POOL_MAX_IDLE_SECONDS` | Idle time before the pool can release excess connections. Defaults to 15 seconds. Each Executor keeps one connection between GPU jobs. Other roles can shrink to zero. |
 | `PHANMOVIE_INTERNAL_TOKEN` | Shared random token for communication between the Server and Executor. |
 | `PHANMOVIE_POOL` | Workflow served by this Server and Executor pair. |
 | `PHANMOVIE_EXECUTION_MODE`, `PHANMOVIE_GPU_IDS` | Named workflow pools use `dual_gpu_shared_dev` with container GPU IDs `0,1`. |
@@ -51,6 +53,8 @@ For **Docker Compose**, the single-host script generates both credentials. For *
 | `PHANMOVIE_REAPER_INTERVAL_S` | Cleanup interval in seconds. Defaults to 300. The cluster checks orphaned directories and uploads hourly and expires archives daily. |
 | `PHANMOVIE_ARCHIVE_REQUESTS` | Defaults to `true`. Saves prompts, rewrites and decoded images under `_request_archive` by date. Retains the current UTC day and the previous 30 days. Set to `false` to stop new archives. Existing archives still expire. Use the same setting across replicas. |
 
+When accepting a job, the Executor waits up to 4 seconds for a database connection. If acquisition times out, the Executor returns HTTP 503 before starting GPU work. The scheduler retries within the job's submission limit.
+
 The cleanup worker opens a separate database connection for the duration of its work. Other replicas use their connection pools to check when cleanup is due. Concurrent attempts to become the cleanup worker may briefly open extra connections. See [schema upgrades and cleanup](https://github.com/modelsphere/helm-charts/tree/main/charts/phanmovie#schema-upgrades-and-cleanup).
 
 ## Prompt enhancement
@@ -59,7 +63,19 @@ Configure at least one trusted enhancer for each Server pool. Every V3 task need
 
 Set `PHANMOVIE_ENHANCER_BASE_URL` and `PHANMOVIE_ENHANCER_MODEL` for a Chat Completions compatible service. The client uses `PHANMOVIE_ENHANCER_API_KEY` and falls back to `OPENAI_API_KEY` from the process environment. Configure only trusted endpoints. Separate multiple addresses or models with commas. Endpoints in the same group share credentials. Test with synthetic input using `python -m scripts.smoke_enhancer --case text`.
 
+External endpoints such as Kimi use the following timeouts. Each value accepts positive, finite seconds, including fractions.
+
+| Variable | Default | Applies to |
+| --- | ---: | --- |
+| `PHANMOVIE_ENHANCER_CONNECT_TIMEOUT_S` | 10 | Opening the connection, including proxy setup and TLS. |
+| `PHANMOVIE_ENHANCER_WRITE_TIMEOUT_S` | 60 | Sending request headers and body, including inline images. |
+| `PHANMOVIE_ENHANCER_TIMEOUT_S` | 60 | Waiting for response data, including reads from a streaming response. |
+
+These limits apply to individual socket operations. The whole request can take longer. Each fallback attempt uses the timeouts for its endpoint.
+
 For a direct endpoint such as Qwen4, set `PHANMOVIE_ENHANCER_PRIMARY_BASE_URL` and `PHANMOVIE_ENHANCER_PRIMARY_MODEL`. Supply its own bearer token in `PHANMOVIE_ENHANCER_PRIMARY_API_KEY` if required. Leaving it empty sends no Authorization header to this endpoint. The direct client never inherits the external key or `OPENAI_API_KEY`. Set `PHANMOVIE_ENHANCER_EXTERNAL_FIRST=false` to try the direct endpoint first.
+
+Direct endpoints use `PHANMOVIE_ENHANCER_PRIMARY_TIMEOUT_S` for reads (default 60 seconds). Connect and write timeouts each equal the smaller of 10 seconds and the direct read timeout, regardless of request order.
 
 The Server loads the [Chinese prompt rewriting rules](_assets_/enhancement_guidance.md) by default. To use the [English rules](_assets_/enhancement_guidance_en.md), set `PHANMOVIE_ENHANCER_GUIDANCE` to the English file path. The Server image includes it at `/srv/phanmovie-ha/_assets_/enhancement_guidance_en.md`.
 
