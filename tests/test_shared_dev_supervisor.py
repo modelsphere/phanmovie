@@ -157,8 +157,10 @@ class SharedDevTests(TestCase):
         timed_out, invalid, recovered = map(self.store.get, ids)
         self.assertEqual(timed_out.status, "failed")
         self.assertIn("LTX_TIMEOUT", timed_out.error["message"])
+        self.assertEqual(timed_out.request_metadata["monitoring"]["code"], "E4002")
         self.assertEqual(invalid.status, "failed")
         self.assertIn("invalid video output", invalid.error["message"])
+        self.assertEqual(invalid.request_metadata["monitoring"]["code"], "E4004")
         self.assertEqual(recovered.status, "completed", recovered.error)
         self.assertEqual(len({self.started(name).read_text() for name in names}), 3)
 

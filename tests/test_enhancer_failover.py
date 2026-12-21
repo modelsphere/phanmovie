@@ -154,7 +154,7 @@ class EnhancerFailoverTests(TestCase):
         ))
         self.server.outcomes['local'] = 'local answer'
         connect = connection.create_connection
-        for phase, expected in [('connect', 0.75), ('write', 0.1), ('read', 0.25)]:
+        for phase, expected in [('connect', 0.75), ('write', 0.1), ('read', 0.25), ('write', 0.75)]:
             # Only the external connection stalls. The local fallback uses real HTTP.
             client, peer = socket.socketpair()
             with self.subTest(phase=phase), client, peer:
@@ -183,8 +183,15 @@ class EnhancerFailoverTests(TestCase):
                 sock.makefile.side_effect = response
                 # The peer never reads or replies. A large body fills the send buffer.
                 prompt = 'x' * (512 * 1024) if phase == 'write' else 'short'
+                record = mock.Mock()
+                candidate = replace(cfg, on_attempt=record)
+                if phase == 'write':
+                    candidate = replace(candidate, write_timeout_s=expected)
                 with mock.patch.object(connection, 'create_connection', side_effect=dial):
-                    result = preprocess.enhance_with_model(prompt, cfg=cfg, guidance='test')
+                    result = preprocess.enhance_with_model(prompt, cfg=candidate, guidance='test')
+                code = {'connect': 'E2001', 'write': 'E2002', 'read': 'E2003'}[phase]
+                self.assertEqual(record.call_args_list, [mock.call('first', 'failed', code=code),
+                                                         mock.call('local', 'succeeded')])
                 self.assertEqual(result, ('local answer', 'local'))
                 self.assertEqual(events[0], ('connect', 0.75))
                 self.assertEqual(events[-1], (phase, expected))
@@ -269,7 +276,9 @@ class EnhancerFailoverTests(TestCase):
                     if use_backup:
                         expected.append((self.backup.server_port, '/v1/chat/completions', None, local_model))
                         self.assertEqual(self.server.calls[-1]['messages'], self.backup.calls[-1]['messages'])
-                        self.assertEqual(record.call_args_list, [mock.call(remote_model, 'failed'), mock.call(local_model, 'succeeded')])
+                        code = 'E2010' if pool == 'ti2vid_two_stages' else 'E2009'
+                        self.assertEqual(record.call_args_list, [mock.call(remote_model, 'failed', code=code),
+                                                                 mock.call(local_model, 'succeeded')])
                     else:
                         record.assert_called_once_with(remote_model, 'succeeded')
                     self.assertEqual(self.request_log, expected)
@@ -316,7 +325,9 @@ class EnhancerFailoverTests(TestCase):
                 self.assertEqual(answer, ('external answer', 'second'))
                 self.assertEqual([(auth, model) for _, _, auth, model in self.request_log],
                                  [(None, primary), ('Bearer gateway-key', 'first'), ('Bearer gateway-key', 'second')])
-                self.assertEqual(record.call_args_list, [mock.call(primary, 'failed'), mock.call('first', 'failed'),
+                code = {401: 'E2012', corrupt: 'E2009', 503: 'E2006', partial: 'E2010'}[failure]
+                self.assertEqual(record.call_args_list, [mock.call(primary, 'failed', code=code),
+                                                        mock.call('first', 'failed', code='E2007'),
                                                         mock.call('second', 'succeeded')])
                 for request in self.backup.calls[-2:]:
                     self.assertEqual(request['messages'], self.server.calls[-1]['messages'])
@@ -338,7 +349,7 @@ class EnhancerFailoverTests(TestCase):
                 refs = preprocess_msr.MsrReferences((str(frame), str(frame)), None, frozenset(), auto)
                 record = mock.Mock()
                 _, audit = preprocess.run_for_job('msr_two_stages', 'raw', settings, msr_refs=refs, on_attempt=record)
-                self.assertEqual(record.call_args_list, [mock.call(settings.enhancer_primary_model, 'failed'),
+                self.assertEqual(record.call_args_list, [mock.call(settings.enhancer_primary_model, 'failed', code='E2009'),
                                                         mock.call('first', 'succeeded')])
                 self.assertEqual(audit['model'], 'first')
                 self.assertEqual(self.server.calls[-1]['messages'], self.backup.calls[-1]['messages'])
@@ -353,7 +364,8 @@ class EnhancerFailoverTests(TestCase):
         self.assertEqual(job.parameters['prompt'], 'good answer')
         self.assertFalse(job.request_metadata['prompt_preprocess']['enhancement_fallback'])
         self.assertEqual(len(self.request_log), 1)
-        record.assert_called_once_with('dfr_high_quality', settings.enhancer_primary_model, 'succeeded')
+        record.assert_called_once_with('dfr_high_quality', settings.enhancer_primary_model, 'succeeded',
+                                       code=None, from_model=None)
 
     def test_csv_preserves_order_and_ignores_empty_entries(self):
         self.assertEqual(self.cfg.models, ('first', 'second', 'third'))
@@ -459,10 +471,16 @@ class EnhancerFailoverTests(TestCase):
                 self.request_log.clear()
                 self.server.outcomes['first'] = reply
                 record = mock.Mock()
-                job, submitted = self.run_job(record_attempt=record)
+                with self.assertLogs('phanmovie_service', 'WARNING') as logs:
+                    job, submitted = self.run_job(record_attempt=record)
+                self.assertEqual([entry.levelname for entry in logs.records], ['WARNING'])
+                self.assertIn('W1001', logs.output[0])
+                self.assertNotIn('Traceback', logs.output[0])
+                self.assertNotIn('[NSFW]', logs.output[0])
                 self.assertEqual([entry[3] for entry in self.request_log], ['first'])
                 self.assertFalse(self.backup.calls)
-                record.assert_called_once_with('dfr_high_quality', 'first', 'failed')
+                record.assert_called_once_with('dfr_high_quality', 'first', 'warning', code='W1001', from_model=None)
+                self.assertEqual(job.request_metadata['monitoring'], {'code': 'W1001', 'model': 'first'})
                 self.assert_rewrite_failure(job, submitted)
 
     def test_msr_detects_refusal_after_decoding_the_rewrite(self):
@@ -472,7 +490,9 @@ class EnhancerFailoverTests(TestCase):
         image.write_bytes(b'frame')
         params = MSRParameters(prompt='raw', reference_images=[str(image)])
         self.server.outcomes['first'] = r'{"Image1":"a cat","enhanced_prompt":"\u005bNSFW\u005d"}'
-        job, submitted = self.run_job('msr_two_stages', params)
+        record = mock.Mock()
+        job, submitted = self.run_job('msr_two_stages', params, record_attempt=record)
+        record.assert_called_once_with('msr_two_stages', 'first', 'warning', code='W1001', from_model=None)
         self.assertEqual(self.models_called(), ['first'])
         self.assert_rewrite_failure(job, submitted)
 
@@ -487,8 +507,13 @@ class EnhancerFailoverTests(TestCase):
         self.assert_rewrite_failure(job, submitted)
         self.assertEqual([(port, model) for port, _, _, model in self.request_log],
                          [(s.server_port, m) for m in ('first', 'second') for s in (self.server, self.backup)])
-        self.assertEqual(record.call_args_list, [mock.call('dfr_high_quality', model, 'failed')
-                                                 for model in ('first', 'first', 'second', 'second')])
+        self.assertEqual(record.call_args_list, [
+            mock.call('dfr_high_quality', 'first', 'failed', code='E2006', from_model=None),
+            mock.call('dfr_high_quality', 'first', 'failed', code='E2006', from_model=None),
+            mock.call('dfr_high_quality', 'second', 'failed', code='E2005', from_model=None),
+            mock.call('dfr_high_quality', 'second', 'failed', code='E2005', from_model='first'),
+        ])
+        self.assertEqual(job.request_metadata['monitoring'], {'code': 'E2005', 'model': 'second'})
         self.assertFalse(replace(self.cfg, base_url=' , , ').configured)
 
     def test_msr_structured_rewrite_uses_same_model_on_backup(self):
@@ -534,6 +559,20 @@ class EnhancerFailoverTests(TestCase):
                       'completion_tokens=16384', 'reasoning_tokens=16384', 'saw_reasoning=True'):
             self.assertIn(field, warning)
         self.assertNotIn('private reasoning', warning)
+
+    def test_length_is_only_an_error_when_validation_fails(self):
+        self.cfg = replace(self.cfg, model='first')
+        for text, reason, expected in (('complete', 'length', None), ('', 'length', 'E2008'),
+                                       ('', 'stop', 'E2007'), ('[NSFW]', 'length', 'W1001')):
+            with self.subTest(text=text, reason=reason):
+                self.server.outcomes['first'] = {'choices': [{'message': {'content': text}, 'finish_reason': reason}]}
+                job, submitted = self.run_job()
+                if expected:
+                    self.assert_rewrite_failure(job, submitted)
+                    self.assertEqual(job.request_metadata['monitoring'], {'code': expected, 'model': 'first'})
+                else:
+                    self.assertEqual(submitted, [job.id])
+                    self.assertNotIn('monitoring', job.request_metadata)
 
     def test_transport_timeout_advances_to_next_model(self):
         import urllib3
@@ -631,6 +670,14 @@ class EnhancerFailoverTests(TestCase):
                 job, submitted = self.run_job()
         self.assertEqual([call.args[3] for call in request.call_args_list], [self.cfg.chat_url])
         self.assert_rewrite_failure(job, submitted)
+
+    def test_connection_refused_is_not_a_connect_timeout(self):
+        # A reserved local port may time out instead of returning ECONNREFUSED.
+        self.cfg = replace(self.cfg, model='first')
+        with mock.patch('urllib3.util.connection.create_connection', side_effect=ConnectionRefusedError()):
+            job, submitted = self.run_job()
+        self.assert_rewrite_failure(job, submitted)
+        self.assertEqual(job.request_metadata['monitoring']['code'], 'E2011')
 
     def test_single_internal_model_invalid_msr_blocks_submission(self):
         from app.workflows.msr_two_stages import MSRParameters

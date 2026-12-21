@@ -11,6 +11,7 @@ from uuid import uuid4
 import httpx
 
 from app.cluster.attempts import EXECUTOR_SHUTDOWN, attempt_dir, saved_result
+from app.cluster.monitoring import DATABASE_ERRORS, GPU_ERRORS, GPU_OOM, issue
 from app.cluster.store import LostLease
 
 
@@ -87,7 +88,7 @@ class Scheduler:
         self.track(row, stop, legacy_recipe)
         return True
 
-    def fail(self, row, message):
+    def fail(self, row, message, code="E3004"):
         body = dict(
             row["body"],
             status="failed",
@@ -95,12 +96,13 @@ class Scheduler:
             progress=100,
             finished_at=time.time(),
             error={"code": "server_error", "message": message},
+            request_metadata={**row["body"]["request_metadata"], "monitoring": issue(code)},
         )
         self.store.update(row, release=True, phase="done", body=body)
 
-    def replace(self, row, reason, *, was_running=False):
+    def replace(self, row, reason, *, was_running=False, code="E3004"):
         if row["submissions"] >= self.limit:
-            self.fail(row, f"GPU submission limit reached ({self.limit}): {reason}")
+            self.fail(row, f"GPU submission limit reached ({self.limit}): {reason}", code)
             return
         logging.info("requeuing task %s attempt %s in pool %s: %s",
                      row["id"], row["attempt"], self.store.workflow_pool, reason)
@@ -147,7 +149,9 @@ class Scheduler:
                     r.status_code == 503
                     and r.headers.get("X-Phanmovie-Admission") == "refused"
                 ):
-                    self.replace(row, "executor temporarily refused submission")
+                    code = r.headers.get("X-Phanmovie-Admission-Code")
+                    self.replace(row, "executor temporarily refused submission",
+                                 code=code if code in DATABASE_ERRORS else "E3004")
                     stop.wait(self.poll)
                     return
                 if r.status_code == 412:
@@ -173,7 +177,7 @@ class Scheduler:
                 # A lost PUT response can race a GET. While the first lease is
                 # valid keep checking that same attempt rather than launching another.
                 if result is None and ((missing and row["accepted"]) or (first and not fresh)):
-                    self.replace(row, "original execution could not be recovered")
+                    self.replace(row, "original execution could not be recovered", code="E3005")
                     return
                 if result is None:
                     with self.store.db() as conn:
@@ -198,6 +202,14 @@ class Scheduler:
                     body["started_at"] = body.get("started_at") or time.time()
                     body["status"] = status
                 if status in ("completed", "failed"):
+                    if status == "failed":
+                        code = result.get("monitor_code")
+                        if code not in (*GPU_ERRORS, "E5001"):
+                            # A pre-upgrade executor receipt only has the public error.
+                            error = result.get("error") or {}
+                            oom = error.get("code") == "gpu_out_of_memory" or GPU_OOM.search(error.get("message") or "")
+                            code = "E4001" if oom else "E9999"
+                        body["request_metadata"] = {**body["request_metadata"], "monitoring": issue(code)}
                     body.update(
                         finished_at=time.time(),
                         artifacts=result["artifacts"],

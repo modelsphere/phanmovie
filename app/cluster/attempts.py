@@ -16,7 +16,7 @@ class LocalJobs(JobStore):
     def execution_status(self, task):
         with self._lock:
             job = self._jobs[task]
-            return {
+            result = {
                 key: getattr(job, key)
                 for key in (
                     "status",
@@ -27,6 +27,9 @@ class LocalJobs(JobStore):
                     "gpu_index",
                 )
             }
+            if job.status == "failed" and "monitoring" in job.request_metadata:
+                result["monitor_code"] = job.request_metadata["monitoring"]["code"]
+            return result
 
     def _write_meta(self, job):
         # A private attempt publishes only through the lease-checked store update.

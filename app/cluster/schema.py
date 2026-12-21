@@ -6,6 +6,8 @@ import time
 
 from psycopg.errors import LockNotAvailable
 
+from app.cluster.monitoring import ENHANCER_ERRORS, ERROR_STAGES, NSFW
+
 
 logger = logging.getLogger(__name__)
 VERSION = 1
@@ -130,6 +132,48 @@ $$;
 DROP TRIGGER IF EXISTS pm_pool_job_event ON pm_jobs;
 CREATE TRIGGER pm_pool_job_event AFTER INSERT OR UPDATE OF phase ON pm_jobs
     FOR EACH ROW EXECUTE FUNCTION pm_count_pool_job_event();
+
+ALTER TABLE pm_recent_completions ADD COLUMN IF NOT EXISTS monitor_code text;
+CREATE TABLE IF NOT EXISTS pm_task_issue_totals (
+    pool text NOT NULL, model text NOT NULL, code text NOT NULL, total bigint NOT NULL,
+    PRIMARY KEY (pool, model, code)
+);
+CREATE TABLE IF NOT EXISTS pm_enhancer_attempt_error_totals (
+    pool text NOT NULL, model text NOT NULL, code text NOT NULL, total bigint NOT NULL,
+    PRIMARY KEY (pool, model, code)
+);
+CREATE TABLE IF NOT EXISTS pm_enhancer_fallback_totals (
+    pool text NOT NULL, from_model text NOT NULL, to_model text NOT NULL,
+    result text NOT NULL, total bigint NOT NULL,
+    PRIMARY KEY (pool, from_model, to_model, result)
+);
+"""
+
+# Keep old lifecycle triggers intact during a rolling upgrade. PostgreSQL runs
+# pm_terminal_issue after pm_pool_job_event in the same committing transaction.
+SCHEMA += f"""
+CREATE OR REPLACE FUNCTION pm_count_terminal_issue() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    detail jsonb := NEW.body #> '{{request_metadata,monitoring}}';
+    issue_code text := coalesce(detail->>'code', 'E9999');
+    issue_model text := 'none';
+BEGIN
+    IF issue_code IN {(*ENHANCER_ERRORS, NSFW)} THEN
+        issue_model := coalesce(nullif(detail->>'model', ''), 'unknown');
+    ELSIF issue_code NOT IN {tuple(ERROR_STAGES)} THEN
+        issue_code := 'E9999';
+    END IF;
+    UPDATE pm_recent_completions SET monitor_code=issue_code WHERE id=NEW.id;
+    INSERT INTO pm_task_issue_totals(pool, model, code, total)
+    VALUES (coalesce(NEW.body->>'workflow_name', 'unknown'), issue_model, issue_code, 1)
+    ON CONFLICT (pool, model, code) DO UPDATE SET total = pm_task_issue_totals.total + 1;
+    RETURN NULL;
+END;
+$$;
+DROP TRIGGER IF EXISTS pm_terminal_issue ON pm_jobs;
+CREATE TRIGGER pm_terminal_issue AFTER UPDATE OF phase ON pm_jobs
+    FOR EACH ROW WHEN (OLD.phase <> 'done' AND NEW.phase = 'done' AND NEW.body->>'status' = 'failed')
+    EXECUTE FUNCTION pm_count_terminal_issue();
 """
 
 
@@ -161,7 +205,10 @@ _COLUMNS = {
     "pm_prompt_rewrite_totals": "pool result total",
     "pm_prompt_enhancer_attempt_totals": "pool model result total",
     "pm_pool_job_totals": "pool event total",
-    "pm_recent_completions": "id pool status finished_at",
+    "pm_recent_completions": "id pool status finished_at monitor_code",
+    "pm_task_issue_totals": "pool model code total",
+    "pm_enhancer_attempt_error_totals": "pool model code total",
+    "pm_enhancer_fallback_totals": "pool from_model to_model result total",
 }
 _INDEXES = {
     "pm_schedule_pool", "pm_expiry", "pm_upload_refs",
@@ -176,6 +223,7 @@ _TRIGGERS = {
     "pm_job_event": "pm_count_job_event",
     "pm_prompt_rewrite": "pm_count_prompt_rewrite",
     "pm_pool_job_event": "pm_count_pool_job_event",
+    "pm_terminal_issue": "pm_count_terminal_issue",
 }
 
 

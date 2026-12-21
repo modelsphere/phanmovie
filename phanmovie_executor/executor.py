@@ -12,6 +12,7 @@ from psycopg import OperationalError
 from psycopg_pool import PoolTimeout
 
 from app.cluster.attempts import LocalJobs, attempt_dir, saved_result
+from app.cluster.monitoring import database_code, gpu_code, issue
 from app.config import EXECUTION_GROUP_SIZE
 from app.jobs import Job, _JOB_ID_RE
 from phanmovie_executor.pool_supervisor import PoolSupervisor
@@ -59,7 +60,7 @@ class Executor:
                 return self.local.execution_status(task)
             return saved_result(directory)
 
-    def start(self, task, attempt, token):
+    def start(self, task, attempt, token, *, refusal_headers=None):
         with self.lock:
             if self.status(task, attempt) is not None:
                 return 200
@@ -74,6 +75,8 @@ class Executor:
                     ).fetchone()
             except (OperationalError, PoolTimeout) as exc:
                 # The attempt directory and GPU process have not been created.
+                if refusal_headers is not None:
+                    refusal_headers["X-Phanmovie-Admission-Code"] = database_code(exc)
                 logging.warning("DB admission refused task=%s error=%s sqlstate=%s",
                                 task, type(exc).__name__, exc.sqlstate)
                 return 503
@@ -110,7 +113,7 @@ class Executor:
             self.runner._run_job_on_gpu(self.index, msg)
         except Exception as exc:
             logging.exception("GPU attempt failed for %s", job.id)
-            self.local.mark_failed(job.id, str(exc))
+            self.local.mark_failed(job.id, str(exc), monitoring=issue(gpu_code(exc)))
         finally:
             with self.lock:
                 try:
@@ -153,9 +156,10 @@ def create_executor(settings, store):
                 lease = UUID(request.get_json()["token"])
             except (TypeError, ValueError, KeyError, AttributeError):
                 abort(400)
-            status = engine.start(task, attempt, lease)
+            headers = {}
+            status = engine.start(task, attempt, lease, refusal_headers=headers)
             if status == 503:
-                return "", 503, {"X-Phanmovie-Admission": "refused"}
+                return "", 503, {"X-Phanmovie-Admission": "refused", **headers}
             return "", status
         if request.method == "DELETE":
             with engine.lock:

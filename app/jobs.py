@@ -195,8 +195,11 @@ class JobStore:
             stage=None,
         ))
 
-    def mark_failed(self, job_id: str, message: str, *, gpu_index: int | None = None, code: str = "server_error") -> None:
+    def mark_failed(self, job_id: str, message: str, *, gpu_index: int | None = None,
+                    code: str = "server_error", monitoring: dict[str, str] | None = None) -> None:
         def apply(j: Job) -> None:
+            if monitoring is not None:
+                j.request_metadata["monitoring"] = monitoring
             self._set(
                 j,
                 status="failed",

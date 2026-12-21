@@ -1,4 +1,5 @@
 """V3 wire protocol over existing jobs, preprocessing and GPU workers."""
+from contextlib import contextmanager
 import hashlib
 import hmac
 import math
@@ -14,6 +15,7 @@ from psycopg.errors import LockNotAvailable, QueryCanceled
 from psycopg_pool import PoolTimeout
 from werkzeug.exceptions import BadRequest, UnsupportedMediaType
 
+from app.cluster.monitoring import GPU_OOM, issue, preparation_code
 from app.media import decode_inline_asset
 from phanmovie_service.job_preprocess import preprocess_then_submit
 from phanmovie_router.protocol import REFERENCE_WORKFLOWS, TASKS, media_payload, v3_workflow
@@ -222,8 +224,31 @@ def parse_request(data, settings):
                                  workflow_type=('MSR' if version == 'v2' else 'MSR_V1') if is_msr else 'FLI' if is_fli else 'I2V' if first_frames else 'T2V'), warnings
 
 
+class _AssetError(ValueError):
+    def __init__(self, message, code):
+        super().__init__(message)
+        self.code = code
+
+
+@contextmanager
+def _input_image(path):
+    from PIL import Image
+
+    try:
+        with Image.open(path) as image:
+            yield image
+    except (OSError, SyntaxError, ValueError, EOFError, Image.DecompressionBombError) as exc:
+        if isinstance(exc, OSError) and exc.errno is not None:
+            raise  # Missing files, permission errors and storage failures.
+        code = "E1001" if str(exc) == "Truncated File Read" else "E1002"
+        raise _AssetError(str(exc), code) from exc
+
+
 def _stage_asset(value, kind, work_dir):
-    blob, mime = decode_inline_asset(value, kind)
+    try:
+        blob, mime = decode_inline_asset(value, kind)
+    except ValueError as exc:
+        raise _AssetError(str(exc), "E1006") from exc
     if not blob or len(blob) > 24 * 1024 * 1024:
         raise ValueError('asset must contain 1..24 MiB of data')
     suffix = {'image/jpeg': '.jpg', 'image/png': '.png', 'audio/mpeg': '.mp3',
@@ -231,8 +256,7 @@ def _stage_asset(value, kind, work_dir):
     path = Path(work_dir) / (uuid.uuid4().hex + suffix)
     path.write_bytes(blob)
     if kind == 'image':
-        from PIL import Image
-        with Image.open(path) as image:
+        with _input_image(path) as image:
             image.verify()
     return str(path)
 
@@ -242,21 +266,21 @@ def _process(job_id, params, workflow, settings, store, supervisor_fn, *, record
         job = store.get(job_id)
         metadata = dict(job.request_metadata['v3'])
         if params.get('image'):
-            from PIL import Image, ImageOps
+            from PIL import ImageOps
             # Output size follows the first frame; the last frame is cropped to match by the pipeline.
             for field, name in (('image', 'first_frame.png'), ('last_image', 'last_frame.png')):
                 if not params.get(field):
                     continue
                 source = Path(_stage_asset(params[field], 'image', job.work_dir))
                 target = Path(job.work_dir) / name
-                with Image.open(source) as image:
+                with _input_image(source) as image:
                     # Normalize EXIF orientation so both sizing and conditioning see the same pixels.
                     image = ImageOps.exif_transpose(image).convert('RGB')
-                    if field == 'image':
-                        params['width'], params['height'] = adaptive_dimensions(
-                            metadata['resolution'], image.size,
-                            divisor=128 if params.get('spatial_upscalings') == 2 else 64)
-                    image.save(target, format='PNG')
+                if field == 'image':
+                    params['width'], params['height'] = adaptive_dimensions(
+                        metadata['resolution'], image.size,
+                        divisor=128 if params.get('spatial_upscalings') == 2 else 64)
+                image.save(target, format='PNG')
                 source.unlink()
                 params[field] = str(target)
             metadata['dimensions'] = f"{params['width']}x{params['height']}"
@@ -280,7 +304,8 @@ def _process(job_id, params, workflow, settings, store, supervisor_fn, *, record
                                supervisor_fn=supervisor_fn, record_attempt=record_attempt,
                                enhancer_request=enhancer_request)
     except Exception as exc:
-        store.mark_failed(job_id, str(exc))
+        code = exc.code if isinstance(exc, _AssetError) else preparation_code(exc)
+        store.mark_failed(job_id, str(exc), monitoring=issue(code))
 
 
 @bp.errorhandler(LockNotAvailable)
@@ -336,19 +361,12 @@ def create_task():
         return jsonify(error='Internal server error'), 500
 
 
-_GPU_OOM = re.compile(
-    r'\b(?:(?:CUDA|GPU) (?:out of memory|OOM)|CUDA error: out of memory|'
-    r'CUDA_ERROR_OUT_OF_MEMORY|torch\.cuda\.OutOfMemoryError)\b',
-    re.IGNORECASE,
-)
-
-
 def _public_task_error(error: dict[str, str] | None) -> dict[str, str]:
     error = error or {}
     code = str(error.get('code') or 'server_error')
     message = str(error.get('message') or 'generation failed')
     # Executors can store the CLI log tail under server_error. Keep it intact for diagnosis.
-    if code == 'gpu_out_of_memory' or (code == 'server_error' and _GPU_OOM.search(message)):
+    if code == 'gpu_out_of_memory' or (code == 'server_error' and GPU_OOM.search(message)):
         return {
             'code': 'gpu_out_of_memory',
             'message': 'Insufficient GPU memory. Please reduce the video resolution, '

@@ -635,6 +635,30 @@ class V3Tests(TestCase):
         self.assertEqual(result['error'], {
             'code': 'server_error', 'message': 'invalid image data',
         })
+        job = self.app.extensions['job_store'].get(response.json['id'])
+        self.assertEqual(job.request_metadata['monitoring']['code'], 'E1099')
+
+    def test_inline_decode_error_is_distinct_from_image_validation(self):
+        from phanmovie_service.api.v3 import _stage_asset
+
+        with self.assertRaisesRegex(ValueError, 'invalid audio base64 payload') as error:
+            _stage_asset('bad-base64', 'audio', self.tmp.name)
+        self.assertEqual(error.exception.code, 'E1006')
+
+    def test_truncated_png_gets_input_code_before_any_model_attempt(self):
+        png = png_bytes(1)
+        truncated = base64.b64encode(png[:png.index(b'IDAT') + 6]).decode()
+        response = self.post(self.body(content=[
+            {'type': 'text', 'text': 'hello'},
+            {'type': 'image_url', 'role': 'reference_image', 'image_url': truncated},
+        ]))
+        task = response.json['id']
+        result = self.wait_for_failure(task)
+        self.assertEqual(result['error'], {'code': 'server_error', 'message': 'Truncated File Read'})
+        job = self.app.extensions['job_store'].get(task)
+        self.assertEqual(job.request_metadata['monitoring'], {'code': 'E1001', 'model': 'none'})
+        self.enhance_mock.assert_not_called()
+        self.assertFalse(self.submitted.is_set())
 
     def test_gpu_oom_is_redacted_only_in_task_response(self):
         store = self.app.extensions['job_store']

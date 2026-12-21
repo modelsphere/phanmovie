@@ -13,6 +13,7 @@ from psycopg_pool import ConnectionPool
 
 from app.jobs import Job, JobStore, new_job_id
 from app.cluster import cleanup, schema
+from app.cluster.monitoring import ENHANCER_ERRORS
 from app.cluster.request_archive import save_request
 
 
@@ -97,7 +98,10 @@ class Store:
     def migrate(self):
         schema.migrate(self.db)
 
-    def record_enhancer_attempt(self, pool: str, model: str, result: str) -> None:
+    def record_enhancer_attempt(self, pool: str, model: str, result: str, *,
+                                code: str | None = None, from_model: str | None = None) -> None:
+        if result not in ("succeeded", "failed", "warning"):
+            raise ValueError("unknown enhancer result")
         with self.db() as conn:
             conn.execute(
                 """INSERT INTO pm_prompt_enhancer_attempt_totals (pool, model, result, total)
@@ -105,6 +109,20 @@ class Store:
                    DO UPDATE SET total = pm_prompt_enhancer_attempt_totals.total + 1""",
                 (pool, model, result),
             )
+            if result == "failed":
+                conn.execute(
+                    """INSERT INTO pm_enhancer_attempt_error_totals (pool, model, code, total)
+                       VALUES (%s, %s, %s, 1) ON CONFLICT (pool, model, code)
+                       DO UPDATE SET total = pm_enhancer_attempt_error_totals.total + 1""",
+                    (pool, model, code if code in ENHANCER_ERRORS else "E2099"),
+                )
+            if from_model and from_model != model:
+                conn.execute(
+                    """INSERT INTO pm_enhancer_fallback_totals (pool, from_model, to_model, result, total)
+                       VALUES (%s, %s, %s, %s, 1) ON CONFLICT (pool, from_model, to_model, result)
+                       DO UPDATE SET total = pm_enhancer_fallback_totals.total + 1""",
+                    (pool, from_model, model, result),
+                )
 
     def create(
         self,

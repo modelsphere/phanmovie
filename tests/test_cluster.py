@@ -528,6 +528,17 @@ class ClusterTest(unittest.TestCase):
             self.assertEqual(replacement["submissions"], 1)
             self.store.update(replacement, release=True, phase="done")
 
+    def test_exhausted_missing_execution_has_a_distinct_code(self):
+        task = self.submit()
+        self.prepare_with_rewrite()
+        row = self.store.claim(["ready"])
+        self.store.update(row, phase="execute", attempt=uuid4(), backend=self.scheduler.backend,
+                          submissions=self.scheduler.limit, accepted=True)
+        self.expire(task)
+        self.assertTrue(self.scheduler.tick(threading.Event()))
+        self.assertEqual(self.store.get(task).request_metadata["monitoring"]["code"], "E3005")
+        self.assert_job_totals(1, 0, 1)
+
     def test_signed_url_rejected_before_persistence(self):
         self.request["content"].append({
             "type": "image_url", "role": "first_frame",
@@ -558,6 +569,103 @@ class ClusterTest(unittest.TestCase):
         self.store.delete(task)
         lines = self.api.get("/metrics").get_data(as_text=True).splitlines()
         self.assertIn('phanmovie_pool_completed_24h{pool="ti2vid_two_stages",status="failed"} 1', lines)
+        self.assertIn('phanmovie_task_errors_total{pool="ti2vid_two_stages",stage="input",model="none",code="E1002"} 1', lines)
+
+    def test_warning_and_errors_follow_committed_outcome_not_attempt_count(self):
+        from io import BytesIO
+        from urllib3.response import HTTPResponse
+        from phanmovie_service.preprocess import _EndpointUnavailable
+        from phanmovie_service.service import api
+
+        self.cfg = replace(self.cfg, enhancer_base_url="http://example.invalid", enhancer_model="primary,backup",
+                           enhancer_primary_base_url="")
+        with patch("phanmovie_service.service.get_settings", return_value=self.cfg):
+            replica = api()
+        self.addCleanup(replica.extensions["job_store"].pool.close)
+        client = replica.test_client()
+        pool = 'pool="ti2vid_two_stages"'
+        switch = f'phanmovie_enhancer_fallback_total{{{pool},from_model="primary",to_model="backup"'
+        nsfw = f'phanmovie_nsfw_rejections_total{{{pool},model="backup",code="W1001"}}'
+        self.assertIn(nsfw + " 0", client.get("/metrics").get_data(as_text=True).splitlines())
+        for content, status in (("rewrite", 200), ("[NSFW]", 200), ("private response", 413)):
+            task = self.submit()
+            data = json.dumps({"choices": [{"message": {"content": content}}]}).encode()
+            with patch("phanmovie_service.preprocess._open_stream", side_effect=[
+                _EndpointUnavailable("write timeout", code="E2002"),
+                HTTPResponse(status=status, body=BytesIO(data), preload_content=False),
+            ]):
+                self.prepare()
+            if content == "rewrite":
+                with patch.object(self.ex.extensions["engine"].runner, "_execute_job_on_gpu", return_value={}):
+                    self.assertTrue(self.scheduler.tick(threading.Event()))
+                self.assert_job_totals(1, 1, 0)
+            else:
+                self.assertIsNone(self.store.claim(["ready"]))
+                public = self.api.get(self.tasks + "/" + task).json
+                self.assertEqual(public["status"], "failed")
+                self.assertEqual(public["error"], {"code": "server_error", "message": "输入内容不合法，请修改提示词后重试"})
+                self.assertNotIn("monitoring", public["metadata"])
+                if content == "[NSFW]":
+                    self.assert_job_totals(2, 1, 0)
+
+        with self.store.db() as conn:
+            conn.execute("UPDATE pm_jobs SET phase='done' WHERE phase='done'")
+        self.store.migrate()
+        self.assert_job_totals(3, 1, 1)
+        lines = client.get("/metrics").get_data(as_text=True).splitlines()
+        self.assertIn("phanmovie_retained_failures 1", lines)
+        self.assertIn('phanmovie_jobs_finished_total{status="warning"} 1', lines)
+        self.assertIn(nsfw + " 1", lines)
+        self.assertIn(f'phanmovie_prompt_enhancer_attempts_total{{{pool},model="backup",result="warning"}} 1', lines)
+        self.assertIn(f'phanmovie_prompt_enhancer_attempts_total{{{pool},model="backup",result="failed"}} 1', lines)
+        self.assertIn(f'phanmovie_enhancer_attempt_errors_total{{{pool},model="primary",code="E2002"}} 3', lines)
+        self.assertIn(f'phanmovie_enhancer_attempt_errors_total{{{pool},model="backup",code="E2004"}} 1', lines)
+        self.assertIn(f'phanmovie_task_errors_total{{{pool},stage="enhancer",model="backup",code="E2004"}} 1', lines)
+        self.assertEqual(sum(int(s.split()[-1]) for s in lines if s.startswith("phanmovie_task_errors_total{")), 1)
+        for result in ("succeeded", "warning", "failed"):
+            self.assertIn(f'{switch},result="{result}"}} 1', lines)
+            self.assertIn(f'phanmovie_pool_jobs_finished_total{{{pool},status="{result}"}} 1', lines)
+        self.assertNotIn("private response", "\n".join(lines))
+        with self.store.db() as conn:
+            conn.execute("DELETE FROM pm_jobs")
+        retained = self.api.get("/metrics").get_data(as_text=True).splitlines()
+        self.assertIn(nsfw + " 1", retained)
+        self.assertIn(f'phanmovie_pool_completed_24h{{{pool},status="warning"}} 1', retained)
+        self.assertIn(f'phanmovie_pool_completed_24h{{{pool},status="failed"}} 1', retained)
+        self.assertIn("phanmovie_retained_failures 0", retained)
+
+    def test_issue_migration_keeps_legacy_baseline_and_counts_only_commits(self):
+        from app.cluster.monitoring import issue
+        from app.cluster.store import LostLease
+        from psycopg.types.json import Jsonb
+
+        with self.store.db() as conn:
+            conn.execute("DROP TRIGGER pm_terminal_issue ON pm_jobs")
+            conn.execute("DROP TABLE pm_task_issue_totals, pm_enhancer_attempt_error_totals, pm_enhancer_fallback_totals")
+            conn.execute("ALTER TABLE pm_recent_completions DROP COLUMN monitor_code")
+        self.submit()
+        row = self.store.claim(["prepare"])
+        body = dict(row["body"], status="failed", finished_at=time.time(),
+                    error={"code": "server_error", "message": "输入内容不合法，请修改提示词后重试"})
+        self.store.update(row, phase="done", release=True, body=body)
+        self.store.migrate()
+        self.store.migrate()
+        self.submit()
+        row = self.store.claim(["prepare"])
+        body = dict(row["body"], status="failed", finished_at=time.time())
+        body["request_metadata"]["monitoring"] = issue("W1001", "test")
+        with self.store.db() as conn:
+            conn.execute("UPDATE pm_jobs SET phase='done', body=%s WHERE id=%s", (Jsonb(body), row["id"]))
+            conn.rollback()
+        with self.assertRaises(LostLease):
+            self.store.update(dict(row, token=uuid4()), phase="done", body=body)
+        body["request_metadata"]["monitoring"] = {"code": "unrecognized", "model": "untrusted"}
+        self.store.update(row, phase="done", release=True, body=body)
+        self.assert_job_totals(2, 0, 2)
+        lines = self.api.get("/metrics").get_data(as_text=True).splitlines()
+        self.assertIn('phanmovie_jobs_finished_total{status="warning"} 0', lines)
+        self.assertIn('phanmovie_task_errors_total{pool="ti2vid_two_stages",stage="unknown",model="none",code="E9999"} 1', lines)
+        self.assertNotIn("untrusted", "\n".join(lines))
 
     def test_shutdown_receipt_keeps_task_running_and_fences_late_results(self):
         from app.cluster.attempts import EXECUTOR_SHUTDOWN, attempt_dir
@@ -629,6 +737,8 @@ class ClusterTest(unittest.TestCase):
                 result = self.api.get(self.tasks + "/" + task).json
                 self.assertEqual(result["status"], "failed")
                 self.assertIn(expected, result["error"]["message"])
+                monitor = self.store.get(task).request_metadata["monitoring"]
+                self.assertEqual(monitor["code"], "E3004" if code == EXECUTOR_SHUTDOWN else "E9999")
 
     def test_import_and_cleanup_preserve_other_upload_references(self):
         from dataclasses import asdict
@@ -1314,7 +1424,37 @@ class ClusterTest(unittest.TestCase):
         acquire.assert_called_once_with(timeout=4)
         self.assertEqual(response.status_code, 503)
         self.assertEqual(response.headers["X-Phanmovie-Admission"], "refused")
+        self.assertEqual(response.headers["X-Phanmovie-Admission-Code"], "E3001")
         self.assertIsNone(engine.active)
+
+    def test_admission_errors_count_only_when_retries_exhausted(self):
+        from psycopg_pool import PoolTimeout
+
+        engine = self.ex.extensions["engine"]
+        for exc, code in ((PoolTimeout(), "E3001"), (psycopg.OperationalError(), "E3002"),
+                          (psycopg.errors.LockNotAvailable(), "E3003")):
+            with self.subTest(code=code):
+                task = self.submit()
+                self.prepare_with_rewrite()
+                with patch.object(engine, "store", SimpleNamespace(root=self.store.root, db=unittest.mock.Mock(side_effect=exc))):
+                    self.assertTrue(self.scheduler.tick(threading.Event()))
+                    self.assertNotEqual(self.store.get(task).status, "failed")
+                    self.assertTrue(self.scheduler.tick(threading.Event()))
+                self.assertEqual(self.store.get(task).request_metadata["monitoring"]["code"], code)
+                lines = self.api.get("/metrics").get_data(as_text=True).splitlines()
+                self.assertIn(f'phanmovie_task_errors_total{{pool="ti2vid_two_stages",stage="database",model="none",code="{code}"}} 1', lines)
+
+    def test_gpu_issue_propagates_without_exposing_internal_code_to_v3(self):
+        task = self.submit()
+        self.prepare_with_rewrite()
+        with patch.object(self.ex.extensions["engine"].runner, "_execute_job_on_gpu",
+                          side_effect=RuntimeError("CUDA out of memory")):
+            self.assertTrue(self.scheduler.tick(threading.Event()))
+        result = self.api.get(self.tasks + "/" + task).json
+        self.assertEqual(result["error"]["code"], "gpu_out_of_memory")
+        self.assertNotIn("monitoring", result["metadata"])
+        lines = self.api.get("/metrics").get_data(as_text=True).splitlines()
+        self.assertIn('phanmovie_task_errors_total{pool="ti2vid_two_stages",stage="gpu",model="none",code="E4001"} 1', lines)
 
     def test_scheduler_requeues_after_executor_pool_timeout(self):
         from app.cluster.store import Store

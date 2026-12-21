@@ -15,7 +15,7 @@ Phanmovie exposes an asynchronous API for Phai-M1. Submit a prompt, keyframes or
 | Subject or background images, optional audio | `dfr_msr` | Default multi-subject reference generation |
 | Subject or background images, optional audio | `msr_two_stages` | Two-stage multi-subject reference generation |
 
-[API reference and examples](api.md) · [Model files and environment variables](env.md) · [Architecture and data lifecycle](structure.md) · [Helm chart](https://github.com/modelsphere/helm-charts/tree/main/charts/phanmovie)
+[API reference and examples](api.md) · [Model files and environment variables](env.md) · [Architecture and data lifecycle](structure.md) · [Task metrics and error codes](monitoring.md) · [Helm chart](https://github.com/modelsphere/helm-charts/tree/main/charts/phanmovie)
 
 ## Single-host quick start
 

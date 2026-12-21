@@ -16,6 +16,7 @@ from psycopg import Error as DatabaseError
 from phanmovie_service.api.v3 import _process
 from phanmovie_service.job_preprocess import preprocess_then_submit
 from app.cluster.attempts import LocalJobs
+from app.cluster.monitoring import issue, preparation_code
 from app.cluster.request_archive import save_rewrite
 from app.jobs import Job
 from app.media import local_media_path
@@ -127,7 +128,7 @@ def prepare(store, row, settings, registry):
             if job.status != "failed":
                 freeze_inputs(job)
         except Exception as exc:
-            draft.mark_failed(job.id, str(exc))
+            draft.mark_failed(job.id, str(exc), monitoring=issue(preparation_code(exc)))
         phase = "done" if job.status == "failed" else "ready"
         store.update(row, release=True, phase=phase, body=asdict(job))
     finally:

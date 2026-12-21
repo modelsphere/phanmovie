@@ -25,6 +25,7 @@ from typing import Any, Sequence
 from phanmovie_service.preprocess import (
     EnhancerConfig,
     PreprocessError,
+    check_rewrite,
     image_to_data_url,
     predict_prompt_len,
 )
@@ -72,22 +73,22 @@ class MsrReferences:
         if not (1 <= self.num_subjects <= limit):
             raise PreprocessError(
                 f"{workflow_name}: need 1..{MAX_IMAGE_SLOTS} subject references, "
-                f"got {self.num_subjects}"
+                f"got {self.num_subjects}", code="E1004" if not self.num_subjects else "E1005",
             )
         if self.num_images > MAX_IMAGE_SLOTS + 1:
             raise PreprocessError(
                 f"{workflow_name}: {self.num_subjects} subjects + background exceeds "
-                f"{MAX_IMAGE_SLOTS + 1} image slots"
+                f"{MAX_IMAGE_SLOTS + 1} image slots", code="E1005",
             )
         for slot in sorted(self.audio_slots):
             if slot < 1 or slot > 2:
                 raise PreprocessError(
-                    f"{workflow_name}: audio reference must bind to slot 1 or 2, got slot {slot}"
+                    f"{workflow_name}: audio reference must bind to slot 1 or 2, got slot {slot}", code="E1005",
                 )
             if slot > self.num_subjects:
                 raise PreprocessError(
                     f"{workflow_name}: audio_ref{slot} has no subject image slot "
-                    f"(only {self.num_subjects} subjects)"
+                    f"(only {self.num_subjects} subjects)", code="E1005",
                 )
 
 
@@ -352,7 +353,7 @@ def enhance_msr(
 
     if refs.auto_background:
         if refs.has_background:
-            raise PreprocessError('automatic classification cannot override an explicit background')
+            raise PreprocessError('automatic classification cannot override an explicit background', code="E1005")
         payload['messages'][-1]['content'][0]['text'] = _auto_background_header(prompt, refs, duration)
 
     # Assemble the prompt only after the entire JSON answer has arrived.
@@ -360,11 +361,19 @@ def enhance_msr(
         with response_diagnostics() as details:
             text = chat_once(candidate, {**payload, "model": candidate.model}, response_details=details)
             if not text.strip():
-                raise PreprocessError("prompt enhancer returned an empty response")
-            if refs.auto_background:
-                return _parse_auto_background(text, refs, workflow_name)
-            assembled, parsed = parse_and_assemble(text, refs)
-            return assembled, parsed, refs, None
+                raise PreprocessError("prompt enhancer returned an empty response", code="E2007")
+            try:
+                if refs.auto_background:
+                    result = _parse_auto_background(text, refs, workflow_name)
+                else:
+                    assembled, parsed = parse_and_assemble(text, refs)
+                    result = assembled, parsed, refs, None
+            except PreprocessError as exc:
+                # A layout produced by the model is part of output validation.
+                raise PreprocessError(str(exc), code="E2009") from exc
+            # JSON escapes can hide the refusal marker until after decoding.
+            check_rewrite(result[0])
+            return result
 
     (assembled, parsed, resolved, layout), model = run_with_models(cfg, attempt)
     refs = resolved
