@@ -1,6 +1,6 @@
 # A100 runtime. The CUDA wheels and the NATTEN extension must match.
 --extra-index-url https://download.pytorch.org/whl/cu128
---find-links https://whl.natten.org
+--find-links https://alihassanijr.com/whl.natten.org/
 torch==2.10.0+cu128
 torchvision==0.25.0+cu128
 torchaudio==2.10.0+cu128
