@@ -2,7 +2,9 @@
 
 import itertools
 import json
+from contextlib import nullcontext
 from dataclasses import dataclass
+from io import BytesIO
 
 import httpx
 from flask import Flask, Response, request
@@ -140,9 +142,12 @@ def create_app(mapping=None, *, client=None, settings=None):
         if not target or not target.startswith("/"):
             target = request.full_path.rstrip("?")
         for origin in pool.candidates():
-            upstream = client.build_request(request.method, origin + target, headers=headers, content=body)
             try:
-                result = client.send(upstream, stream=True)
+                # HTTPX retains the request on its response. Close the upload buffer
+                # after sending, and start from byte zero on a connection retry.
+                with (BytesIO(body) if body else nullcontext(body)) as payload:
+                    upstream = client.build_request(request.method, origin + target, headers=headers, content=payload)
+                    result = client.send(upstream, stream=True)
             except (httpx.ConnectError, httpx.ConnectTimeout):
                 continue
             except httpx.RequestError:

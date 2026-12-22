@@ -152,6 +152,34 @@ def test_creation_retries_only_connection_failures(error, status, visited):
     assert hosts == visited
 
 
+def test_streamed_upload_is_replayed_and_released_before_response_close():
+    body = b'{"content":[{"type":"image_url","image_url":"' + b"a" * (256 * 1024) + b'"}]}'
+    attempts = []
+
+    class Backend(httpx.BaseTransport):
+        def handle_request(self, req):
+            assert req.headers["content-length"] == str(len(body))
+            assert "transfer-encoding" not in req.headers
+            attempts.append(req)
+            if req.url.host == "a":
+                raise httpx.ConnectError("unreachable", request=req)
+            assert b"".join(req.stream) == body
+            return reply()
+
+    with httpx.Client(transport=Backend()) as client:
+        public = create_app({"dfr_msr": ["http://a", "http://b"]}, client=client,
+                            settings=RouterSettings(reference_workflow="dfr_msr")).test_client()
+        with public.post(TASKS, data=body, content_type="application/json", buffered=False) as response:
+            assert response.status_code == 200
+            assert [req.url.host for req in attempts] == ["a", "b"]
+            for req in attempts:
+                with pytest.raises(httpx.RequestNotRead):
+                    _ = req.content
+                with pytest.raises(ValueError, match="closed"):
+                    next(iter(req.stream))
+            assert response.data == b"ok"
+
+
 def test_unavailable_workflow_preserves_v3_error():
     client = router(
         lambda _: pytest.fail("request escaped its pool"),
