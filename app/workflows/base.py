@@ -110,12 +110,10 @@ class WorkflowParameters(BaseModel):
     style_lora_key: str | None = None
 
     # Enhancement / guidance overrides
-    #: Rewrite the prompt with the configured LLM before encoding it
-    #: (see ``phanmovie_service/preprocess.py``). Distinct from ``enhance_prompt``, which is
-    #: the pipeline's own in-model Gemma enhancer.
+    #: The Service sets the effective rewrite policy during preparation.
     preprocess_prompt: bool = True
-    #: Legacy in-model enhancer (Gemma). Ignored by workflows that don't use it.
-    enhance_prompt: bool = False
+    #: Accept legacy requests without forwarding the flag to the Executor.
+    enhance_prompt: bool = Field(default=False, exclude=True)
     num_inference_steps: int | None = None
 
     video_cfg: float | None = None

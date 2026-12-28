@@ -136,8 +136,7 @@ class AsyncSubmissionTests(unittest.TestCase):
         self._wait_for(lambda: task_id in self.supervisor.submitted)
         self.assertEqual(self._get(task_id)["metadata"]["stage"], "queued")
 
-    def test_enhancer_failure_falls_back_and_clears_stage(self):
-        """LLM offline → original prompt is used; job still submits; stage clears."""
+    def test_required_enhancer_failure_blocks_submission(self):
         # Patch ``preprocess.run_for_job`` so any code path that reaches the
         # enhancer blows up. Because the rewrite runs on a daemon thread, the
         # patch must stay active while the thread runs — keep the with-block
@@ -150,30 +149,27 @@ class AsyncSubmissionTests(unittest.TestCase):
             preprocess, "run_for_job",
             side_effect=preprocess.PreprocessError("fake unreachable"),
         ):
-            resp = self._post("fallback works", True)
-            self._wait_for(lambda: self.supervisor.submitted)
+            resp = self._post("rewrite required", False)
+            self.assertEqual(resp.status_code, 200, resp.get_data(as_text=True))
+            job_id = resp.get_json()["id"]
+            self._wait_for(lambda: self._get(job_id)["status"] == "failed")
 
-        self.assertEqual(resp.status_code, 200, resp.get_data(as_text=True))
-        job_id = resp.get_json()["id"]
-        snap = self._get(job_id)
-        self.assertEqual(snap["metadata"]["stage"], "queued")
-        self.assertNotEqual(snap["status"], "failed")
-
-        # Task metadata records the fallback for triage.
+        self.assertEqual(self.supervisor.submitted, [])
         rec_path = os.path.join(self._tmp.name, f"{job_id}.json")
         with open(rec_path, encoding="utf-8") as fh:
             rec = json.load(fh)["request_metadata"]["prompt_preprocess"]
-        self.assertTrue(rec["enhancement_fallback"])
-        self.assertEqual(rec["original_prompt"], "fallback works")
+        self.assertFalse(rec["enhancement_fallback"])
+        self.assertEqual(rec["original_prompt"], "rewrite required")
         self.assertEqual(rec["enhanced_prompt"], "")
 
-    def test_preprocess_disabled_skips_stage(self):
+    def test_client_cannot_disable_service_rewrite(self):
         response = self._post("no rewrite please", False)
         self.assertEqual(response.status_code, 200, response.json)
         task_id = response.json["task_id"]
         self._wait_for(lambda: task_id in self.supervisor.submitted)
         self.assertEqual(self._get(task_id)["metadata"]["stage"], "queued")
-        self.assertEqual(_FakeLLM.captured, [])
+        self.assertEqual(len(_FakeLLM.captured), 1)
+        self.assertEqual(self.app.extensions["job_store"].get(task_id).parameters["prompt"], "enhanced!")
 
 
 if __name__ == "__main__":

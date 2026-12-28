@@ -107,6 +107,7 @@ class DFRGeneration(ModelBlocks):
         spatial_upscalings=1,
         tiling_config=AUTO_TILING,
         decode_device_fn=None,
+        # Accepted for compatibility with existing Python callers.
         enhance_prompt=False,
         enhance_static_cache=False,
         stage_1_sigmas=DISTILLED_SIGMAS,
@@ -127,12 +128,7 @@ class DFRGeneration(ModelBlocks):
         require_num_frames_source(num_frames, self.duration_predictor)
         reference_stills = self.image_conditioner.load_conditionings(images)
         rng = torch.Generator(device=self.device).manual_seed(seed)
-        (context,) = self.prompt_encoder(
-            [prompt],
-            enhance_first_prompt=enhance_prompt,
-            enhance_static_cache=enhance_static_cache,
-            enhance_prompt_image=images[0].path if images else None,
-        )
+        (context,) = self.prompt_encoder([prompt])
         requested = resolve_num_frames(
             num_frames,
             self.duration_predictor,

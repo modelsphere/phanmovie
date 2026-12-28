@@ -61,7 +61,7 @@ class MSRRequest:
     reference_frames: int
     reference_strength: float
     audio_reference_strength: float = 1.0
-    enhance_prompt: bool = False
+    enhance_prompt: bool = False  # Ignored for compatibility with Python callers.
     #: Optional ``callable(stage: str) -> None`` invoked at stage boundaries
     #: (``stage_1`` / ``stage_2`` / ``decode``). The supervisor's status file
     #: writer hooks in here so the web UI can show fine-grained progress.
@@ -103,9 +103,7 @@ class MSRTwoStagesPipeline:
         )
 
         blocks = {"registry": None, "alloc_trim_strategy": alloc_trim_strategy}
-        self.prompt_encoder = prompt_encoder(
-            model_paths, self.dtype, device, offload_mode=offload_mode, **blocks
-        )
+        self.prompt_encoder = prompt_encoder(model_paths, self.dtype, device, offload_mode=offload_mode)
         self.image_conditioner = ImageConditioner(model_paths.video_vae(), self.dtype, device)
         self.audio_conditioner = AudioConditioner(model_paths.audio_vae(), self.dtype, device)
         self.upsampler = UpscaleVideo(
@@ -266,11 +264,7 @@ class MSRTwoStagesPipeline:
         generator = torch.Generator(device=self.device).manual_seed(req.seed)
         noiser = GaussianNoiser(generator=generator)
 
-        ctx_p, ctx_n = self.prompt_encoder(
-            [req.prompt, req.negative_prompt],
-            enhance_first_prompt=req.enhance_prompt,
-            enhance_static_cache=False,
-        )
+        ctx_p, ctx_n = self.prompt_encoder([req.prompt, req.negative_prompt])
         v_context_p, a_context_p = ctx_p.video_encoding, ctx_p.audio_encoding
         # Stage 1 uses the negative context for CFG; stage 2 (cfg=1) ignores it.
         v_context_n, a_context_n = ctx_n.video_encoding, ctx_n.audio_encoding

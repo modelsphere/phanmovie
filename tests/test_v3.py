@@ -326,6 +326,62 @@ class V3Tests(TestCase):
         self.enhance_mock.assert_called_once()
         self.assertIsNone(self.captured[-1].parameters['background_image'])
 
+    def test_service_override_skips_rewrite_without_reporting_a_rewrite_or_fallback(self):
+        os.environ['PHANMOVIE_SERVICE_DISABLE_PROMPT_ENHANCEMENT'] = ' ON '
+        self.app.extensions['settings'] = get_settings(reload=True)
+        self.headers = {'X-Phanmovie-Prompt-Trace': 'test-trace'}
+        response = self.post(self.body(parameters={'preprocess_prompt': True, 'enhance_prompt': True}))
+        self.assertEqual(response.status_code, 200, response.json)
+        self.assertTrue(self.submitted.wait(2))
+        self.enhance_mock.assert_not_called()
+        job = self.captured[-1]
+        self.assertEqual(job.parameters['prompt'], 'a cat')
+        self.assertFalse(job.parameters['preprocess_prompt'])
+        self.assertNotIn('enhance_prompt', job.parameters)
+        metadata = self.client.get(BASE + '/' + job.id, headers=self.headers).json['metadata']
+        self.assertEqual(metadata['stage'], 'queued')
+        self.assertNotIn('prompt_preprocess', metadata)
+        self.assertEqual(json.loads((archive_dir(job) / 'rewrite.json').read_text()), {
+            'original_prompt': 'a cat', 'effective_prompt': 'a cat',
+            'enhanced_prompt': None, 'enhancement_fallback': False,
+        })
+
+    def test_service_override_preserves_msr_slots_without_background_detection(self):
+        os.environ['PHANMOVIE_SERVICE_DISABLE_PROMPT_ENHANCEMENT'] = 'true'
+        self.app.extensions['settings'] = get_settings(reload=True)
+        for workflow, background in [('msr_two_stages', None), ('dfr_msr', reference_png(5))]:
+            with self.subTest(workflow=workflow):
+                self.submitted.clear()
+                content = [{'type': 'text', 'text': '@图片1 speaks with @音频1'}] + [
+                    {'type': 'image_url', 'image_url': reference_png(i)}
+                    for i in range(1, 5 if background else 6)
+                ] + [{'type': 'audio_url', 'audio_url': 'dm9pY2U='}]
+                response = self.post(self.body(workflow=workflow, content=content, background_image=background))
+                self.assertEqual(response.status_code, 200, response.json)
+                self.assertTrue(self.submitted.wait(2))
+                self.enhance_mock.assert_not_called()
+                job = self.captured[-1]
+                params = job.parameters
+                self.assertEqual(params['prompt'], 'Image1 speaks with Audio1')
+                self.assertFalse(params['auto_classify_background'])
+                self.assertEqual([Path(p).read_bytes() for p in params['reference_images']],
+                                 [png_bytes(i) for i in range(1, 5)])
+                self.assertEqual(Path(params['audio_ref1']).read_bytes(), b'voice')
+                if background:
+                    self.assertEqual(Path(params['background_image']).read_bytes(), png_bytes(5))
+                else:
+                    self.assertIsNone(params['background_image'])
+                    self.assertEqual(job.request_metadata['prompt_preprocess']['discarded_input_indices'], [5])
+
+    def test_service_override_requires_a_valid_boolean(self):
+        key = 'PHANMOVIE_SERVICE_DISABLE_PROMPT_ENHANCEMENT'
+        self.assertFalse(get_settings(reload=True).service_disable_prompt_enhancement)
+        os.environ[key] = 'false'
+        self.assertFalse(get_settings(reload=True).service_disable_prompt_enhancement)
+        os.environ[key] = 'maybe'
+        with self.assertRaisesRegex(ValueError, key):
+            get_settings(reload=True)
+
     def test_joint_classification_failure_blocks_submission(self):
         from phanmovie_service.preprocess import PreprocessError
         self.enhance_mock.side_effect = PreprocessError('all models failed')
@@ -743,12 +799,14 @@ class V3Tests(TestCase):
         self.assertEqual(config['console_workflows'], ['ti2vid_two_stages', 'msr_two_stages', 'dfr_high_quality'])
         self.assertEqual(config['last_frame_workflows'], ['ti2vid_two_stages'])
         self.assertEqual(config['dimensions']['720p']['16:9'], [1280, 704])
-        response = self.post(self.body(workflow='dfr_high_quality',
-                                      parameters={'preprocess_prompt': False, 'spatial_upscalings': 2}))
+        response = self.post(self.body(workflow='dfr_high_quality', parameters={
+            'preprocess_prompt': False, 'enhance_prompt': True, 'spatial_upscalings': 2,
+        }))
         self.assertEqual(response.status_code, 200)
         self.assertTrue(self.submitted.wait(2))
         job = self.captured[0]
         self.assertTrue(job.parameters['preprocess_prompt'])
+        self.assertNotIn('enhance_prompt', job.parameters)
         self.enhance_mock.assert_called_once()
         self.assertEqual(job.parameters['height'] % 128, 0)
         stage = self.client.get(BASE + '/' + job.id, headers=self.headers).json

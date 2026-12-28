@@ -43,6 +43,7 @@ class Stage1DefaultTests(TestCase):
         from phanmovie_executor.worker.cli_runner import _build_ti2vid_argv
         from phanmovie_executor.worker.messages import JobMessage
 
+        os.environ['PHANMOVIE_SERVICE_DISABLE_PROMPT_ENHANCEMENT'] = 'true'
         app = create_app(start_workers=False)
         client = app.test_client()
         submitted, jobs = threading.Event(), []

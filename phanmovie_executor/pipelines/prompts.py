@@ -23,11 +23,8 @@ class SplitPromptEncoder:
             self.paths.transformer(), self.paths.text_encoder(), self.dtype, self.device
         )
 
-    def __call__(self, prompts, *, enhance_first_prompt=False, **options):
-        if enhance_first_prompt:
-            raise ValueError(
-                "Gemma 4 Unified prompt enhancement requires --prompt-enhancer-gemma-root"
-            )
+    def __call__(self, prompts, **_legacy_options):
+        """Encode the supplied text unchanged, ignoring legacy enhancement options."""
         encoder = self._build_text_encoder()
         try:
             states = encoder.encode(prompts)
@@ -48,9 +45,5 @@ class SplitPromptEncoder:
         return contexts
 
 
-def prompt_encoder(paths, dtype, device, *, offload_mode="none", **options):
-    if options.get("prompt_enhancer_gemma_root"):
-        raise ValueError(
-            "The split-weight Gemma 4 Unified encoder supports caption encoding only"
-        )
+def prompt_encoder(paths, dtype, device, *, offload_mode="none", **_legacy_options):
     return SplitPromptEncoder(paths, dtype, device, offload_mode)

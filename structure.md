@@ -14,7 +14,7 @@ flowchart LR
 ```
 
 1. The Router selects a pool based on the workflow and input media. Each pool accepts generation tasks for its own workflow. All pools share task records and output files for status queries and downloads.
-2. The Server validates the request, records the task and returns its ID. A preprocessing worker stages the media and requests a prompt rewrite. Only tasks with a valid rewrite reach the GPU queue.
+2. The Server validates the request, records the task and returns its ID. A preprocessing worker stages the media. By default, it requires a valid [prompt rewrite](env.md#prompt-enhancement) before the task reaches the GPU queue.
 3. The scheduler leases a ready task and calls its paired Executor. The Executor starts a GPU worker to run the selected inference pipeline.
 4. The client polls for the MP4 URL and downloads the video from the Server. A maintenance worker removes expired tasks and files.
 

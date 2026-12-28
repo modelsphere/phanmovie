@@ -74,6 +74,7 @@ The script checks model files using the Server image and waits for the database,
 | `PHANMOVIE_MODEL_ROOT` | Defaults to `PHANMOVIE_MODELS_DIR`. Can point to a subdirectory. |
 | `PHANMOVIE_SHARED_DIR` | `outputs/<project>` under the repository. To override it, use an absolute path separate from models and credentials. |
 | `PHANMOVIE_ARCHIVE_REQUESTS` | `true`. Archives prompts and decoded images by date. See [data and access controls](../README.md#data-and-access-controls). |
+| `PHANMOVIE_SERVICE_DISABLE_PROMPT_ENHANCEMENT` | `false`. Set to `true` in the launcher's environment only for [tests without a Server rewrite](../env.md#prompt-enhancement). |
 | `PHANMOVIE_POSTGRES_IMAGE` | `postgres:16-alpine`. You can preload an equivalent image. Plan a data migration before changing PostgreSQL major versions. |
 
 Use `./deploy/standalone.sh logs` to inspect logs. Run `./deploy/standalone.sh down` to remove containers and the project network while preserving the database volume, output and credentials. See [manual deployment](../README.md#docker-with-external-postgresql-and-host-networking) for host networking and external PostgreSQL.

@@ -36,7 +36,6 @@ def build_pipeline(args):
         quantization=args.quantization,
         compilation_config=args.compile,
         offload_mode=args.offload_mode,
-        prompt_enhancer_gemma_root=args.prompt_enhancer_gemma_root,
         diffvae_optimization=args.diffvae_optimization,
         temporal_upsampler_path=args.temporal_upsampler_path,
     )
@@ -47,8 +46,7 @@ def generate(pipeline, args, video_marker=None, audio_marker=None):
     result = pipeline(
         prompt=args.prompt, seed=args.seed, height=args.height, width=args.width,
         num_frames=args.num_frames, frame_rate=args.frame_rate, images=args.images,
-        tiling_config=AUTO_TILING, enhance_prompt=args.enhance_prompt,
-        enhance_static_cache=args.enhance_static_cache,
+        tiling_config=AUTO_TILING,
         temporal_upscalings=args.temporal_upscalings,
         spatial_upscalings=args.spatial_upscalings,
     )

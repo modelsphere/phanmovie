@@ -1265,6 +1265,20 @@ class ClusterTest(unittest.TestCase):
         self.assertEqual(len(calls), 5)
         self.assertEqual(counts(), failed)
 
+    def test_prepare_can_skip_enhancement_for_an_already_queued_task(self):
+        self.request["parameters"].update(preprocess_prompt=True, enhance_prompt=True)
+        task = self.submit()
+        self.cfg = replace(self.cfg, service_disable_prompt_enhancement=True)
+        self.prepare()
+        self.assertEqual(self.store.claim(["ready"])["id"], task)
+        job = self.store.get(task)
+        self.assertFalse(job.parameters["preprocess_prompt"])
+        self.assertNotIn("enhance_prompt", job.parameters)
+        self.assertEqual(job.parameters["prompt"], "A cat.")
+        with self.store.db() as conn:
+            self.assertIsNone(conn.execute("SELECT 1 FROM pm_prompt_rewrite_totals").fetchone())
+            self.assertIsNone(conn.execute("SELECT 1 FROM pm_prompt_enhancer_attempt_totals").fetchone())
+
     def test_scaling_metrics_include_older_revisions_in_the_same_pool(self):
         from phanmovie_service.service import api
 

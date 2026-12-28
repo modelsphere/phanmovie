@@ -134,8 +134,9 @@ def workflow_parser(*, distilled=False):
     parser.add_argument("--auto-duration", type=float, nargs=2)
     parser.add_argument("--seed", type=int, default=10)
     parser.add_argument("--max-batch-size", type=int, default=1)
-    parser.add_argument("--enhance-prompt", action="store_true")
-    parser.add_argument("--enhance-static-cache", action="store_true")
+    # Accept legacy command lines. Only the Service rewrites prompts.
+    parser.add_argument("--enhance-prompt", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--enhance-static-cache", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument(
         "--offload-mode", choices=("none", "cpu", "disk"), default="none"
     )
@@ -143,7 +144,6 @@ def workflow_parser(*, distilled=False):
         quantization=None,
         compile=None,
         diffvae_optimization=None,
-        prompt_enhancer_gemma_root=None,
         hdr=None,
     )
     if not distilled:

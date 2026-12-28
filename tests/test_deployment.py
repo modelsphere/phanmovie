@@ -61,6 +61,7 @@ def test_compose_config_with_custom_images_and_devices():
         PM_DB_PASSWORD=secrets.token_hex(), PM_INTERNAL_TOKEN=secrets.token_hex(),
         PM_GPU_0="3", PM_GPU_1="5", PHANMOVIE_GPU_IMAGE="local/phanmovie-executor:dev",
         PHANMOVIE_ROUTER_PORT="18080", PHANMOVIE_ARCHIVE_REQUESTS="false",
+        PHANMOVIE_SERVICE_DISABLE_PROMPT_ENHANCEMENT="true",
     )
     result = subprocess.check_output(
         ["docker", "compose", "--env-file", os.devnull, "-p", "phanmovie-test",
@@ -75,6 +76,8 @@ def test_compose_config_with_custom_images_and_devices():
     assert executor["environment"]["PHANMOVIE_GPU_IDS"] == "0,1"
     assert executor["environment"]["PHANMOVIE_ARCHIVE_REQUESTS"] == "false"
     assert services["server"]["environment"]["PHANMOVIE_EXECUTOR_URL"] == "http://executor:8100"
+    assert services["server"]["environment"]["PHANMOVIE_SERVICE_DISABLE_PROMPT_ENHANCEMENT"] == "true"
+    assert "PHANMOVIE_SERVICE_DISABLE_PROMPT_ENHANCEMENT" not in executor["environment"]
     assert services["router"]["ports"][0]["published"] == "18080"
     assert config["volumes"]["pgdata"]["name"] == "phanmovie-test_pgdata"
 

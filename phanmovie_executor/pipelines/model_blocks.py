@@ -21,7 +21,7 @@ class ModelBlocks:
         alloc_trim_strategy="trim",
         offload_mode="none",
         diffvae_optimization="chunked_eager",
-        prompt_enhancer_gemma_root=None,
+        prompt_enhancer_gemma_root=None,  # Ignored for compatibility with Python callers.
     ):
         self.device = device or torch.device("cuda" if torch.cuda.is_available() else "cpu")
         if self.device.type == "cuda" and self.device.index is None:
@@ -31,13 +31,7 @@ class ModelBlocks:
         location = (self.dtype, self.device)
         options = dict(registry=self.registry, alloc_trim_strategy=alloc_trim_strategy)
         self.image_conditioner = ImageConditioner(model_paths.video_vae(), *location)
-        self.prompt_encoder = prompt_encoder(
-            model_paths,
-            *location,
-            offload_mode=offload_mode,
-            prompt_enhancer_gemma_root=prompt_enhancer_gemma_root,
-            **options,
-        )
+        self.prompt_encoder = prompt_encoder(model_paths, *location, offload_mode=offload_mode)
         self.upsampler = UpscaleVideo(
             model_paths.video_vae(), spatial_upsampler_path, *location
         )

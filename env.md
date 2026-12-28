@@ -59,7 +59,13 @@ The cleanup worker opens a separate database connection for the duration of its 
 
 ## Prompt enhancement
 
-Configure at least one trusted enhancer for each Server pool. Every V3 task needs a successful rewrite before GPU execution. A Server can pass its readiness check without an enhancer, so verify the configuration with a test request. A refusal stops retries. If all configured models fail, the task fails without submitting the original prompt.
+Configure at least one trusted enhancer for each Server pool. By default, every V3 task needs a successful rewrite before GPU execution, even when the client sends `preprocess_prompt=false`. A Server can pass its readiness check without an enhancer, so verify the configuration with a test request. A refusal stops retries. If all configured models fail, the task fails without submitting the original prompt.
+
+**For isolated tests only**, set `PHANMOVIE_SERVICE_DISABLE_PROMPT_ENHANCEMENT=true` on the Service and restart all preparation workers in the test pool. With Compose, run `PHANMOVIE_SERVICE_DISABLE_PROMPT_ENHANCEMENT=true ./deploy/standalone.sh up`. The worker applies its current setting to every job it prepares, including queued requests. Unset the variable or set it to `false` (the default) and restart to restore mandatory rewriting.
+
+The test setting skips all enhancer calls, including refusal checks and automatic background detection. The Service still validates media and normalizes the prompt. MSR keeps the first four subject images in input order and preserves an explicit background.
+
+Only the Service controls prompt enhancement. The [Executor](phanmovie_executor/README.md) encodes the supplied text directly and ignores the legacy `enhance_prompt` option.
 
 Set `PHANMOVIE_ENHANCER_BASE_URL` and `PHANMOVIE_ENHANCER_MODEL` for a Chat Completions compatible service. The client uses `PHANMOVIE_ENHANCER_API_KEY` and falls back to `OPENAI_API_KEY` from the process environment. Configure only trusted endpoints. Separate multiple addresses or models with commas. Endpoints in the same group share credentials. Test with synthetic input using `python -m scripts.smoke_enhancer --case text`.
 

@@ -4,7 +4,7 @@
 
 Phanmovie exposes an asynchronous API for Phai-M1. Submit a prompt, keyframes or reference media, then poll the task ID to download an MP4 with audio.
 
-**Configure a [prompt enhancer](env.md#prompt-enhancement) before submitting tasks.** Every workflow requires a successful rewrite, even when the client sends `preprocess_prompt=false`. A refusal or exhausted retries end the task before GPU execution.
+**Configure a [prompt enhancer](env.md#prompt-enhancement) before submitting tasks.** By default, every workflow requires a successful rewrite, even when the client sends `preprocess_prompt=false`. A refusal or exhausted retries end the task before GPU execution. For isolated tests, see the [Service override](env.md#prompt-enhancement).
 
 **Images and audio must be Base64-encoded.** If your inputs come from URLs, download and encode them in the client or upstream gateway. Phanmovie rejects remote media URLs.
 
