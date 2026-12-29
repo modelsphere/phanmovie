@@ -50,7 +50,6 @@ class TwoStageGeneration(ModelBlocks):
             args.spatial_upsampler_path,
             diffvae_optimization=args.diffvae_optimization,
             offload_mode=args.offload_mode,
-            prompt_enhancer_gemma_root=args.prompt_enhancer_gemma_root,
         )
         adapters = tuple(args.lora or ())
 
@@ -80,12 +79,7 @@ class TwoStageGeneration(ModelBlocks):
         vae_dtype = vae_dtype_for_hdr(hdr, self.dtype)
         images = self.image_conditioner.load_conditionings(args.images, hdr)
         generator = torch.Generator(device=self.device).manual_seed(args.seed)
-        pos, neg = self.prompt_encoder(
-            [args.prompt, args.negative_prompt],
-            enhance_first_prompt=args.enhance_prompt,
-            enhance_static_cache=args.enhance_static_cache,
-            enhance_prompt_image=args.images[0].path if args.images else None,
-        )
+        pos, neg = self.prompt_encoder([args.prompt, args.negative_prompt])
         frames = snap_frames_to_grid(
             resolve_num_frames(
                 args.num_frames,

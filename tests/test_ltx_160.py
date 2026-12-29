@@ -91,8 +91,6 @@ class LTX160PipelineTests(TestCase):
             for prompt in ("first", "second"):
                 self.assertEqual(encoder([prompt, "noise"]), [prompt, "noise"])
                 self.assertTrue(all(ref() is None for ref in modules))
-            with self.assertRaisesRegex(ValueError, "requires --prompt-enhancer-gemma-root"):
-                encoder(["first"], enhance_first_prompt=True)
         self.assertEqual(events, ["gemma", "projection"] * 2)
         self.assertEqual(trim.call_count, 2)
 

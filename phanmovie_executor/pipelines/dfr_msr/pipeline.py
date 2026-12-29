@@ -95,7 +95,6 @@ class DFRMSRPipeline(MSRTwoStagesPipeline):
                 prompt=req.prompt, seed=req.seed, height=req.height, width=req.width,
                 frame_rate=req.fps, num_frames=req.num_frames, images=[],
                 spatial_upscalings=1, temporal_upscalings=0,
-                enhance_prompt=req.enhance_prompt,
             )
         finally:
             self.dfr.stage, self.dfr.stage_detailing = base, detail

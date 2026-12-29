@@ -152,8 +152,6 @@ def _build_ti2vid_argv(
 
     if params.get("negative_prompt"):
         argv += ["--negative-prompt", params["negative_prompt"]]
-    if params.get("enhance_prompt"):
-        argv += ["--enhance-prompt"]
     if params.get("num_inference_steps"):
         argv += ["--num-inference-steps", str(int(params["num_inference_steps"]))]
 

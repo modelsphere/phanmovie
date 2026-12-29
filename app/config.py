@@ -176,6 +176,7 @@ class Settings:
     reaper_interval_s: float = 300.0
 
     # ---------- Prompt enhancement (phanmovie_service/preprocess.py) ----------
+    service_disable_prompt_enhancement: bool = False  # Test deployments only.
     # PRIMARY_* identifies the direct endpoint in either request order.
     enhancer_external_first: bool = True
     enhancer_primary_base_url: str = ""
@@ -350,6 +351,7 @@ _ENV_MAP: dict[str, tuple[str, type]] = {
     "PHANMOVIE_ALLOC_TRIM": ("alloc_trim", str),
     "PHANMOVIE_OFFLOAD_MODE": ("offload_mode", str),
     "PHANMOVIE_PROMPT_ENCODER_OFFLOAD": ("prompt_encoder_offload", str),
+    "PHANMOVIE_SERVICE_DISABLE_PROMPT_ENHANCEMENT": ("service_disable_prompt_enhancement", bool),
     "PHANMOVIE_ENHANCER_EXTERNAL_FIRST": ("enhancer_external_first", bool),
     "PHANMOVIE_ENHANCER_PRIMARY_BASE_URL": ("enhancer_primary_base_url", str),
     "PHANMOVIE_ENHANCER_PRIMARY_MODEL": ("enhancer_primary_model", str),

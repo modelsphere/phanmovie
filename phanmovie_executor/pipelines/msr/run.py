@@ -146,7 +146,6 @@ def build_request(payload: dict[str, Any], settings: dict[str, Any]) -> Any:
         reference_frames=int(reference_frames),
         reference_strength=float(params.get("reference_strength", 1.0)),
         audio_reference_strength=float(params.get("audio_reference_strength", 1.0)),
-        enhance_prompt=bool(params.get("enhance_prompt", False)),
     )
     return request
 

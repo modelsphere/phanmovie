@@ -293,13 +293,8 @@ def _process(job_id, params, workflow, settings, store, supervisor_fn, *, record
         for field in ('audio_ref1', 'audio_ref2'):
             if params.get(field):
                 params[field] = _stage_asset(params[field], 'audio', job.work_dir)
-        validated = workflow.parameters_class.model_validate(params)
-        # Enforce enhancement here, including requests queued with preprocessing disabled.
-        validated.preprocess_prompt = True
-        parameters = validated.model_dump(mode='json')
-        store.set_parameters(job_id, parameters)
         store.set_request_metadata(job_id, {'v3': metadata})
-        preprocess_then_submit(job_id, workflow.name, parameters,
+        preprocess_then_submit(job_id, workflow.name, params,
                                settings=settings, job_store=store, workflow=workflow,
                                supervisor_fn=supervisor_fn, record_attempt=record_attempt,
                                enhancer_request=enhancer_request)

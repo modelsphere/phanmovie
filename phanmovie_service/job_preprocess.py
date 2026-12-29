@@ -59,7 +59,7 @@ def preprocess_then_submit(
     record_attempt=None,
     enhancer_request=None,
 ) -> None:
-    """Rewrite the prompt, persist the audit, then hand the job to the scheduler."""
+    """Apply the Service prompt policy, persist the audit and submit the job."""
     if workflow is None:
         job_store.mark_failed(job_id, f"workflow {workflow_name!r} disappeared")
         return
@@ -71,7 +71,14 @@ def preprocess_then_submit(
                               monitoring=issue(preparation_code(e)))
         return
 
-    original_prompt = params.prompt
+    # Only the preparing Service controls rewrites, even for previously queued jobs.
+    params.preprocess_prompt = not getattr(settings, "service_disable_prompt_enhancement", False)
+    if not params.preprocess_prompt:
+        _submit_prepared(job_id, params, job_store, supervisor_fn, info={"kind": "disabled"})
+        return
+
+    # Preserve staged inputs even if the required rewrite fails.
+    job_store.set_parameters(job_id, params.model_dump(mode="json"))
 
     @contextmanager
     def local_enhancer_request():
@@ -140,19 +147,25 @@ def preprocess_then_submit(
         job_store.mark_failed(job_id, "输入内容不合法，请修改提示词后重试", monitoring=monitoring)
         return
 
-    params = params.model_copy(update={"prompt": enhanced})
+    _submit_prepared(job_id, params, job_store, supervisor_fn, info=info, enhanced=enhanced)
+
+
+def _submit_prepared(job_id, params, job_store, supervisor_fn, *, info, enhanced=""):
+    original_prompt = params.prompt
+    if enhanced:
+        params = params.model_copy(update={"prompt": enhanced})
 
     if getattr(params, "auto_classify_background", False):
         # No trustworthy classification: retain original order and existing four-subject cap.
         sources = params.reference_images
-        params = workflow.parameters_class.model_validate({**params.model_dump(),
+        params = type(params).model_validate({**params.model_dump(),
             "auto_classify_background": False, "reference_images": sources[:4]})
         info.update({
             "background_detection_fallback": True,
             "discarded_input_indices": list(range(5, len(sources) + 1)),
         })
 
-    # Persist the rewritten parameters + audit fields. The dispatcher reads
+    # Persist the effective parameters + audit fields. The dispatcher reads
     # these from the job at pick-time via ``job.parameters``.
     job_store.set_parameters(job_id, params.model_dump(mode="json"))
     info.update({

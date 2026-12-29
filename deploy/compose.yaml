@@ -46,6 +46,7 @@ services:
     environment:
       <<: *runtime
       PHANMOVIE_EXECUTOR_URL: http://executor:8100
+      PHANMOVIE_SERVICE_DISABLE_PROMPT_ENHANCEMENT: "${PHANMOVIE_SERVICE_DISABLE_PROMPT_ENHANCEMENT:-false}"
       PHANMOVIE_HOST: 0.0.0.0
       PHANMOVIE_PROXY_HOPS: "1"
     volumes: *mounts

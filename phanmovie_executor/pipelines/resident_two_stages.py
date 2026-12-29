@@ -154,11 +154,7 @@ class ResidentTwoStages:
         device = self.denoise_device
         with torch.cuda.device(device):
             generator = torch.Generator(device=device).manual_seed(args.seed)
-            positive, negative = self.prompt_encoder(
-                [args.prompt, args.negative_prompt], enhance_first_prompt=args.enhance_prompt,
-                enhance_prompt_image=images[0].path if images else None,
-                enhance_static_cache=args.enhance_static_cache,
-            )
+            positive, negative = self.prompt_encoder([args.prompt, args.negative_prompt])
             video_context, audio_context = positive.video_encoding, positive.audio_encoding
             frames = resolve_num_frames(
                 args.num_frames, self.duration, video_encoding=video_context,
